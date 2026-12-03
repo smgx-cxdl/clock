@@ -664,5 +664,29 @@ $('#c_save').onclick=async()=>{
 render();
 if(cfg)syncNow();else showSetup(true);
 </script>
+<!-- 长笔记：收起按钮吸底 -->
+<style>
+.note.open>.meta,.box.open>.row{position:sticky;bottom:env(safe-area-inset-bottom);z-index:2;background:var(--card);padding:8px 0;border-top:1px solid var(--line)}
+.note,#main>.box{scroll-margin-top:8px}
+</style>
+<script>
+(()=>{
+  const isFold=b=>b&&b.textContent==='收起';
+  const mark=()=>{
+    document.querySelectorAll('#list .note').forEach(c=>c.classList.toggle('open',[...c.querySelectorAll('.meta button')].some(isFold)));
+    const e=document.querySelector('#inp_exp');
+    e.closest('.box').classList.toggle('open',isFold(e)&&!e.classList.contains('hide'));
+  };
+  const main=document.querySelector('#main');
+  new MutationObserver(mark).observe(main,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
+  main.addEventListener('click',ev=>{
+    const b=ev.target.closest('button');
+    if(!isFold(b))return;
+    const c=b.closest('.note,.box');
+    setTimeout(()=>{if(c.getBoundingClientRect().top<0)c.scrollIntoView({block:'start'})},0);
+  },true);
+  mark();
+})();
+</script>
 </body>
 </html>
