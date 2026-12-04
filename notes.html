@@ -373,37 +373,6 @@ function makeStampTog(b,short,onChange){
   return{get:()=>on,reset:()=>{on=true;sync()}};
 }
 
-/* ---------- 历史版本恢复 ---------- */
-function openHistory(n,ta,base,onRestore){
-  const o=document.createElement('div');o.className='ed sub';
-  const bar=document.createElement('div');bar.className='bar';
-  const title=document.createElement('b');title.textContent='历史版本';
-  const back=btn('关闭',()=>o.remove());
-  bar.append(back,title);
-  const sc=document.createElement('div');sc.className='scroll';
-  const items=[];
-  if(ta.value!==base)items.push({label:'编辑前原稿（打开此页时的内容）',text:base});
-  for(const h of (n.hist||[]))items.push({label:fmt(h.t)+' 保存前',text:h.text});
-  if(!items.length){
-    sc.innerHTML='<div class="empty">暂无历史版本<br><small>每次修改保存后，会自动保留最近 5 个旧版本</small></div>';
-  }else{
-    for(const it of items){
-      const c=document.createElement('div');c.className='note';
-      const t=document.createElement('div');t.className='txt';t.textContent=it.text||'(空)';
-      const m=document.createElement('div');m.className='meta';
-      const tm=document.createElement('span');tm.textContent=it.label;
-      const sp=document.createElement('span');sp.className='sp';
-      const use=btn('恢复到此版本',()=>{
-        ta.value=it.text;o.remove();
-        onRestore&&onRestore();
-      });
-      use.className='pri';
-      m.append(tm,sp,use);c.append(t,m);sc.append(c);
-    }
-  }
-  o.append(bar,sc);document.body.append(o);
-}
-
 /* ---------- 回收站（恢复误删笔记 + 一键清空） ---------- */
 function openTrash(){
   const o=document.createElement('div');o.className='ed sub';
@@ -484,7 +453,7 @@ function openEditor(n){
   const saved=editPosMap[n.id];
   const initPos=(!saved||saved.atEnd)?ta.value.length:Math.min(saved.pos||0,ta.value.length);
   const initTop=(!saved||saved.atEnd)?null:(typeof saved.top==='number'?saved.top:null);
-  let hasEdited=false,userTapped=false,userInteracted=false,jumpBack=null;
+  let hasEdited=false,userTapped=false,userInteracted=false,jumpBack=null,needScrollTop=false;
   const openedAt=Date.now();
 
   const targetScrollTop=(pos,savedTop)=>{
@@ -552,16 +521,13 @@ function openEditor(n){
     const wasDocEnd=cur>=ta.value.length;
 
     const v=autoStamp?stampNew(base,ta.value,edSkip):ta.value;
-    let changed=v!==(n.text||'');
-    if(base&&v!==base){
-      const h=Array.isArray(n.hist)?n.hist.slice():[];
-      if(!h.length||h[0].text!==base){
-        h.unshift({t:Date.now(),text:base});
-        if(h.length>5)h.length=5;
-        n.hist=h;changed=true;
-      }
+    const changed=v!==(n.text||'');
+    if(changed){
+      delete n.hist; // 顺便清理以前版本残留的 hist 占用
+      n.text=v;
+      touch(n);
+      needScrollTop=true;
     }
-    if(changed){n.text=v;touch(n)}
     if(v!==base||hasEdited||userTapped){
       const vLines=v.split('\n');
       const tl=Math.min(lineIdx,vLines.length-1);
@@ -575,6 +541,11 @@ function openEditor(n){
     if(hasEdited)saveEditPos(n.id,{pos:ta.selectionStart,top:ta.scrollTop,atEnd:ta.selectionStart>=ta.value.length});
   }; // 切到别的 App：只存草稿，不加时间
   // 关闭编辑页；back=true 表示由手机返回键触发（历史记录已经退了一格）
+  const scrollToEdited=()=>{
+    const card=document.querySelector('#list .note[data-id="'+n.id+'"]');
+    if(card&&card.previousElementSibling)card.scrollIntoView({block:'start'});
+    else window.scrollTo(0,0);
+  };
   const close=(byBack)=>{
     if(!editorOpen)return;editorOpen=null;
     if(vv){vv.removeEventListener('resize',fit);vv.removeEventListener('scroll',fit)}
@@ -582,6 +553,11 @@ function openEditor(n){
     document.removeEventListener('visibilitychange',onHide);
     document.body.style.overflow=oldOverflow;o.remove();
     if(!byBack&&history.state&&history.state.ed)history.back();
+    if(needScrollTop){
+      scrollToEdited();
+      requestAnimationFrame(scrollToEdited);
+      setTimeout(scrollToEdited,40);
+    }
   };
   const onHide=()=>{if(document.hidden)draft()}; // 切到别的 App 也自动保存
   const bar=document.createElement('div');bar.className='bar';
@@ -589,10 +565,6 @@ function openEditor(n){
   const togBtn=document.createElement('button');
   makeStampTog(togBtn,true,v=>{autoStamp=v});
   const stripBtn=btn('去时间',()=>{hasEdited=true;stripCursorStamps(ta);syncJumpBtn()});
-  const histBtn=btn('历史',()=>openHistory(n,ta,base,()=>{
-    hasEdited=true;userInteracted=true;
-    setTimeout(()=>{jumpTo(ta.value.length,null,true);syncJumpBtn()},30);
-  }));
   const cancel=btn('取消',()=>{
     if(ta.value!==base&&!confirm('放弃修改？'))return;
     if((n.text||'')!==base){n.text=base;touch(n)}   // 若之前已存过草稿，恢复原文
@@ -603,7 +575,7 @@ function openEditor(n){
   editorOpen={save,close};
   history.pushState({ed:1},'');           // 让手机返回键先退出编辑页，而不是退出网页
   document.addEventListener('visibilitychange',onHide);
-  bar.append(cancel,togBtn,stripBtn,histBtn,jumpBtn,sp,ok);o.append(bar,ta);document.body.append(o);
+  bar.append(cancel,togBtn,stripBtn,jumpBtn,sp,ok);o.append(bar,ta);document.body.append(o);
   document.body.style.overflow='hidden';fit();
   if(vv){vv.addEventListener('resize',fit);vv.addEventListener('scroll',fit)}
   window.addEventListener('resize',fit);
@@ -701,13 +673,13 @@ function render(){
   const y=window.scrollY; // 重绘列表会让页面瞬间变短导致跳回顶部，先记住位置，画完再恢复
   const q=$('#q').value.trim().toLowerCase();
   const list=Object.values(notes).filter(n=>!n.deleted&&(!q||(n.text||'').toLowerCase().includes(q)))
-    .sort((a,b)=>(b.pinned-a.pinned)||(b.created-a.created));
+    .sort((a,b)=>(b.pinned-a.pinned)||((b.updated||b.created)-(a.updated||a.created)));
   const box=$('#list');box.innerHTML='';
   if(!list.length){
     box.innerHTML='<div class="empty">'+(q?'没有找到':'还没有记录')+'</div>';
   }else{
     for(const n of list){
-      const c=document.createElement('div');c.className='note'+(n.pinned?' pin':'');
+      const c=document.createElement('div');c.className='note'+(n.pinned?' pin':'');c.dataset.id=n.id;
       if(editing===n.id){
         const ta=document.createElement('textarea');ta.value=n.text||'';ta.style.minHeight='100px';
         const row=document.createElement('div');row.className='row';
@@ -785,9 +757,10 @@ $('#c_save').onclick=async()=>{
 render();
 if(cfg)syncNow();else showSetup(true);
 </script>
-<!-- 长笔记：收起按钮吸底 -->
+<!-- 长笔记：展开时操作栏吸顶，避开浏览器底部悬浮箭头 -->
 <style>
-.note.open>.meta,.box.open>.row{position:sticky;bottom:env(safe-area-inset-bottom);z-index:2;background:var(--card);padding:8px 0;border-top:1px solid var(--line)}
+.note.open,.box.open{display:flex;flex-direction:column}
+.note.open>.meta,.box.open>.row{order:-1;position:sticky;top:0;z-index:2;background:var(--card);padding:8px 0;margin:0 0 8px;border-bottom:1px solid var(--line)}
 .note,#main>.box{scroll-margin-top:8px}
 </style>
 <script>
