@@ -54,8 +54,8 @@ input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--li
 .lb div{color:#bbb;font-size:12px}
 .ed{position:fixed;top:0;left:0;right:0;bottom:0;z-index:10;background:var(--bg);display:flex;flex-direction:column;box-sizing:border-box;padding:10px 14px calc(10px + env(safe-area-inset-bottom))}
 .ed.sub{z-index:11}
-.ed .bar{display:flex;align-items:center;gap:5px;flex-wrap:wrap;max-width:720px;width:100%;margin:0 auto 8px}
-.ed .bar button{padding:5px 9px;font-size:13px;white-space:nowrap}
+.ed .bar{display:flex;align-items:center;gap:4px;flex-wrap:wrap;max-width:720px;width:100%;margin:0 auto 8px}
+.ed .bar button{padding:5px 8px;font-size:13px;white-space:nowrap}
 .ed .bar b{flex:1;font-size:16px}
 .ed textarea{flex:1;width:100%;max-width:720px;margin:0 auto;min-height:0;resize:none;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:16px;line-height:1.6}
 .ed .scroll{flex:1;width:100%;max-width:720px;margin:0 auto;overflow-y:auto}
@@ -118,9 +118,11 @@ const $=s=>document.querySelector(s);
 const jget=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
 let cfg=jget('gh.cfg',null);
 let notes=jget('gh.notes',{});
+let editPosMap=jget('gh.editPos',{});
 let pending=[];
 let editing=null;
 const persist=()=>localStorage.setItem('gh.notes',JSON.stringify(notes));
+const saveEditPos=(id,info)=>{editPosMap[id]=info;try{localStorage.setItem('gh.editPos',JSON.stringify(editPosMap))}catch(e){}};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const status=t=>$('#stat').textContent=t;
 
@@ -353,7 +355,7 @@ function stampNew(oldText,newText,skip){
   }).join('\n');
 }
 function stripCursorStamps(ta){
-  const val=ta.value,a=ta.selectionStart,b=ta.selectionEnd;
+  const val=ta.value,a=ta.selectionStart,b=ta.selectionEnd,top=ta.scrollTop;
   const start=val.lastIndexOf('\n',a-1)+1;
   let end=val.indexOf('\n',b);if(end<0)end=val.length;
   if(b>a&&val[b-1]==='\n')end=b-1;
@@ -361,6 +363,7 @@ function stripCursorStamps(ta){
   ta.value=val.slice(0,start)+part+val.slice(end);
   ta.focus({preventScroll:true});
   ta.setSelectionRange(start+part.length,start+part.length);
+  ta.scrollTop=top;
 }
 function makeStampTog(b,short,onChange){
   let on=true;
@@ -371,7 +374,7 @@ function makeStampTog(b,short,onChange){
 }
 
 /* ---------- 历史版本恢复 ---------- */
-function openHistory(n,ta,base){
+function openHistory(n,ta,base,onRestore){
   const o=document.createElement('div');o.className='ed sub';
   const bar=document.createElement('div');bar.className='bar';
   const title=document.createElement('b');title.textContent='历史版本';
@@ -392,7 +395,7 @@ function openHistory(n,ta,base){
       const sp=document.createElement('span');sp.className='sp';
       const use=btn('恢复到此版本',()=>{
         ta.value=it.text;o.remove();
-        setTimeout(()=>{ta.focus({preventScroll:true});ta.setSelectionRange(ta.value.length,ta.value.length)},30);
+        onRestore&&onRestore();
       });
       use.className='pri';
       m.append(tm,sp,use);c.append(t,m);sc.append(c);
@@ -444,18 +447,110 @@ function openTrash(){
 }
 $('#trash_btn').onclick=openTrash;
 
+function measureCaretTop(ta,pos){
+  const cs=getComputedStyle(ta);
+  const d=document.createElement('div');
+  const props=[
+    'paddingTop','paddingRight','paddingBottom','paddingLeft',
+    'borderTopWidth','borderRightWidth','borderBottomWidth','borderLeftWidth',
+    'fontFamily','fontSize','fontWeight','fontStyle','letterSpacing','lineHeight',
+    'textAlign','textIndent','wordSpacing','tabSize'
+  ];
+  for(const p of props)d.style[p]=cs[p];
+  d.style.boxSizing='border-box';
+  d.style.width=(ta.clientWidth+(parseFloat(cs.borderLeftWidth)||0)+(parseFloat(cs.borderRightWidth)||0))+'px';
+  d.style.position='fixed';d.style.left='-9999px';d.style.top='0';d.style.visibility='hidden';
+  d.style.whiteSpace='pre-wrap';d.style.wordBreak='break-word';d.style.overflowWrap='break-word';
+  d.textContent=ta.value.slice(0,pos);
+  const sp=document.createElement('span');sp.textContent='\u200b';d.append(sp);
+  document.body.append(d);
+  const y=sp.offsetTop;
+  d.remove();
+  return y;
+}
+
 let editorOpen=null;
 addEventListener('popstate',()=>{if(editorOpen){editorOpen.save();editorOpen.close(true)}}); // 返回键 = 自动保存并退出
 function openEditor(n){
   const o=document.createElement('div');o.className='ed';
   const ta=document.createElement('textarea');ta.value=n.text||'';
   const vv=window.visualViewport;
-  const fit=()=>{o.style.height=(vv?vv.height:innerHeight)+'px';o.style.top=(vv?vv.offsetTop:0)+'px'};
   const oldOverflow=document.body.style.overflow;
   const base=n.text||'';                  // 打开编辑时的原文，用它来判断哪些行是新加的
   const edSkip=watchMultiPaste(ta);
   let autoStamp=true;
+
+  // 初始位置：优先恢复上次编辑位置；无记录或上次在文末时跳到最底
+  const saved=editPosMap[n.id];
+  const initPos=(!saved||saved.atEnd)?ta.value.length:Math.min(saved.pos||0,ta.value.length);
+  const initTop=(!saved||saved.atEnd)?null:(typeof saved.top==='number'?saved.top:null);
+  let hasEdited=false,userTapped=false,userInteracted=false,jumpBack=null;
+  const openedAt=Date.now();
+
+  const targetScrollTop=(pos,savedTop)=>{
+    if(pos<=0)return 0;
+    if(pos>=ta.value.length)return ta.scrollHeight;
+    const caretY=measureCaretTop(ta,pos);
+    const lh=parseFloat(getComputedStyle(ta).lineHeight)||24;
+    if(typeof savedTop==='number'&&caretY>=savedTop&&caretY<=savedTop+Math.max(0,ta.clientHeight-lh*1.5)){
+      return savedTop;
+    }
+    return Math.max(0,caretY-ta.clientHeight*0.4);
+  };
+  const jumpTo=(pos,savedTop,focus)=>{
+    pos=Math.max(0,Math.min(pos,ta.value.length));
+    const top=targetScrollTop(pos,savedTop);
+    ta.setSelectionRange(pos,pos);
+    if(focus)ta.focus({preventScroll:true});
+    ta.scrollTop=top;
+    requestAnimationFrame(()=>{ta.scrollTop=top});
+  };
+  const fit=()=>{
+    o.style.height=(vv?vv.height:innerHeight)+'px';
+    o.style.top=(vv?vv.offsetTop:0)+'px';
+    if(!userInteracted&&Date.now()-openedAt<800){
+      const top=targetScrollTop(initPos,initTop);
+      ta.scrollTop=top;
+    }
+  };
+
+  const isAtTop=()=>ta.scrollTop<=10&&ta.selectionStart<=8;
+  const jumpBtn=btn('开头',()=>{
+    userInteracted=true;
+    if(isAtTop()){
+      if(jumpBack){
+        const b=jumpBack;jumpBack=null;
+        jumpTo(b.pos,b.top,true);
+      }else{
+        jumpTo(ta.value.length,null,true);
+      }
+    }else{
+      jumpBack={pos:ta.selectionStart,top:ta.scrollTop};
+      jumpTo(0,0,true);
+    }
+    syncJumpBtn();
+  });
+  const syncJumpBtn=()=>{
+    jumpBtn.textContent=isAtTop()?(jumpBack?'回上次':'末尾'):'开头';
+  };
+
+  const markInteracted=()=>{userInteracted=true};
+  ta.addEventListener('pointerdown',markInteracted);
+  ta.addEventListener('touchstart',markInteracted,{passive:true});
+  ta.addEventListener('wheel',markInteracted,{passive:true});
+  ta.addEventListener('click',()=>{userInteracted=true;userTapped=true;syncJumpBtn()});
+  ta.addEventListener('keydown',()=>{userInteracted=true;userTapped=true;setTimeout(syncJumpBtn,0)});
+  ta.addEventListener('input',()=>{userInteracted=true;hasEdited=true;syncJumpBtn()});
+  ta.addEventListener('scroll',syncJumpBtn,{passive:true});
+
   const save=()=>{
+    const cur=ta.selectionStart,curTop=ta.scrollTop;
+    const beforeCur=ta.value.slice(0,cur).split('\n');
+    const lineIdx=beforeCur.length-1,col=beforeCur[lineIdx].length;
+    const curLines=ta.value.split('\n');
+    const wasLineEnd=col===(curLines[lineIdx]||'').length;
+    const wasDocEnd=cur>=ta.value.length;
+
     const v=autoStamp?stampNew(base,ta.value,edSkip):ta.value;
     let changed=v!==(n.text||'');
     if(base&&v!==base){
@@ -467,12 +562,23 @@ function openEditor(n){
       }
     }
     if(changed){n.text=v;touch(n)}
+    if(v!==base||hasEdited||userTapped){
+      const vLines=v.split('\n');
+      const tl=Math.min(lineIdx,vLines.length-1);
+      const nc=wasLineEnd?vLines[tl].length:Math.min(col,vLines[tl].length);
+      const mappedPos=wasDocEnd?v.length:(vLines.slice(0,tl).reduce((s,l)=>s+l.length+1,0)+nc);
+      saveEditPos(n.id,{pos:mappedPos,top:curTop,atEnd:wasDocEnd});
+    }
   };
-  const draft=()=>{if(ta.value!==(n.text||'')){n.text=ta.value;touch(n)}};                    // 切到别的 App：只存草稿，不加时间
+  const draft=()=>{
+    if(ta.value!==(n.text||'')){n.text=ta.value;touch(n)}
+    if(hasEdited)saveEditPos(n.id,{pos:ta.selectionStart,top:ta.scrollTop,atEnd:ta.selectionStart>=ta.value.length});
+  }; // 切到别的 App：只存草稿，不加时间
   // 关闭编辑页；back=true 表示由手机返回键触发（历史记录已经退了一格）
   const close=(byBack)=>{
     if(!editorOpen)return;editorOpen=null;
     if(vv){vv.removeEventListener('resize',fit);vv.removeEventListener('scroll',fit)}
+    window.removeEventListener('resize',fit);
     document.removeEventListener('visibilitychange',onHide);
     document.body.style.overflow=oldOverflow;o.remove();
     if(!byBack&&history.state&&history.state.ed)history.back();
@@ -482,8 +588,11 @@ function openEditor(n){
   const sp=document.createElement('span');sp.className='sp';
   const togBtn=document.createElement('button');
   makeStampTog(togBtn,true,v=>{autoStamp=v});
-  const stripBtn=btn('去时间',()=>stripCursorStamps(ta));
-  const histBtn=btn('历史',()=>openHistory(n,ta,base));
+  const stripBtn=btn('去时间',()=>{hasEdited=true;stripCursorStamps(ta);syncJumpBtn()});
+  const histBtn=btn('历史',()=>openHistory(n,ta,base,()=>{
+    hasEdited=true;userInteracted=true;
+    setTimeout(()=>{jumpTo(ta.value.length,null,true);syncJumpBtn()},30);
+  }));
   const cancel=btn('取消',()=>{
     if(ta.value!==base&&!confirm('放弃修改？'))return;
     if((n.text||'')!==base){n.text=base;touch(n)}   // 若之前已存过草稿，恢复原文
@@ -494,10 +603,21 @@ function openEditor(n){
   editorOpen={save,close};
   history.pushState({ed:1},'');           // 让手机返回键先退出编辑页，而不是退出网页
   document.addEventListener('visibilitychange',onHide);
-  bar.append(cancel,togBtn,stripBtn,histBtn,sp,ok);o.append(bar,ta);document.body.append(o);
+  bar.append(cancel,togBtn,stripBtn,histBtn,jumpBtn,sp,ok);o.append(bar,ta);document.body.append(o);
   document.body.style.overflow='hidden';fit();
   if(vv){vv.addEventListener('resize',fit);vv.addEventListener('scroll',fit)}
-  setTimeout(()=>{ta.focus({preventScroll:true});ta.setSelectionRange(ta.value.length,ta.value.length)},60);
+  window.addEventListener('resize',fit);
+
+  const ensure=focusIfMissing=>{
+    if(userInteracted)return;
+    jumpTo(initPos,initTop,focusIfMissing&&document.activeElement!==ta);
+    syncJumpBtn();
+  };
+  jumpTo(initPos,initTop,true);
+  syncJumpBtn();
+  setTimeout(()=>ensure(true),60);
+  setTimeout(()=>ensure(false),250);
+  setTimeout(()=>ensure(false),450);
 }
 function renderThumbs(){
   $('#thumbs').innerHTML='';
@@ -649,7 +769,8 @@ $('#gear').onclick=()=>showSetup(true);
 $('#c_cancel').onclick=()=>showSetup(!cfg);
 $('#c_clear').onclick=()=>{
   if(confirm('清除本机保存的设置和笔记缓存？（仓库里的笔记不受影响）')){
-    localStorage.removeItem('gh.cfg');localStorage.removeItem('gh.notes');cfg=null;notes={};render();showSetup(true);
+    localStorage.removeItem('gh.cfg');localStorage.removeItem('gh.notes');localStorage.removeItem('gh.editPos');
+    cfg=null;notes={};editPosMap={};render();showSetup(true);
   }
 };
 $('#c_save').onclick=async()=>{
