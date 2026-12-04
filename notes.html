@@ -556,7 +556,7 @@ function openEditor(n){
   const saved=editPosMap[n.id];
   const initPos=(!saved||saved.atEnd)?ta.value.length:Math.min(saved.pos||0,ta.value.length);
   const initTop=(!saved||saved.atEnd)?null:(typeof saved.top==='number'?saved.top:null);
-  let hasEdited=false,userTapped=false,userInteracted=false,jumpBack=null;
+  let hasEdited=false,userTapped=false,userInteracted=false,jumpBack=null,movedToTop=false;
   const openedAt=Date.now();
   const markInteracted=()=>{userInteracted=true};
   const syncEdSb=bindSb(ta,sb,sbt,markInteracted);
@@ -637,6 +637,7 @@ function openEditor(n){
     let changed=v!==(n.text||'');
     if('hist' in n){delete n.hist;changed=true} // 自动清理以前版本残留的 hist 占用
     if(changed){n.text=v;touch(n)}
+    if(changed||v!==base)movedToTop=true;
     if(v!==base||hasEdited||userTapped){
       const vLines=v.split('\n');
       const tl=Math.min(lineIdx,vLines.length-1);
@@ -657,6 +658,15 @@ function openEditor(n){
     document.removeEventListener('visibilitychange',onHide);
     document.body.style.overflow=oldOverflow;o.remove();
     if(!byBack&&history.state&&history.state.ed)history.back();
+    if(movedToTop){
+      setTimeout(()=>{
+        const card=[...document.querySelectorAll('#list .note')].find(el=>el.dataset.id===n.id);
+        if(card){
+          const r=card.getBoundingClientRect();
+          if(r.top<0||r.top>window.innerHeight*0.7)card.scrollIntoView({block:'start'});
+        }
+      },0);
+    }
   };
   const onHide=()=>{if(document.hidden)draft()}; // 切到别的 App 也自动保存
   const bar=document.createElement('div');bar.className='bar';
@@ -773,13 +783,14 @@ function render(){
   const y=window.scrollY; // 重绘列表会让页面瞬间变短导致跳回顶部，先记住位置，画完再恢复
   const q=$('#q').value.trim().toLowerCase();
   const list=Object.values(notes).filter(n=>!n.deleted&&(!q||(n.text||'').toLowerCase().includes(q)))
-    .sort((a,b)=>(b.pinned-a.pinned)||(b.created-a.created));
+    .sort((a,b)=>((b.pinned?1:0)-(a.pinned?1:0))||((b.updated||b.created||0)-(a.updated||a.created||0)));
   const box=$('#list');box.innerHTML='';
   if(!list.length){
     box.innerHTML='<div class="empty">'+(q?'没有找到':'还没有记录')+'</div>';
   }else{
     for(const n of list){
       const c=document.createElement('div');c.className='note'+(n.pinned?' pin':'');
+      c.dataset.id=n.id;
       if(editing===n.id){
         const ta=document.createElement('textarea');ta.value=n.text||'';ta.style.minHeight='100px';
         const row=document.createElement('div');row.className='row';
@@ -880,7 +891,7 @@ if(cfg)syncNow();else showSetup(true);
     e.closest('.box').classList.toggle('open',isFold(e)&&!e.classList.contains('hide'));
   };
   const main=document.querySelector('#main');
-  new MutationObserver(mark).observe(main,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
+  new MutationObserver(mark,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
   main.addEventListener('click',ev=>{
     const b=ev.target.closest('button');
     if(!isFold(b))return;
