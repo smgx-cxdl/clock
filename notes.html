@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#efefef">
+<meta name="theme-color" content="#f5f5f5">
 <title>記事本</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text x=%2250%22 y=%22.88em%22 text-anchor=%22middle%22 font-size=%2285%22>✏️</text></svg>">
 <style>
-:root{--bg:#efefef;--card:#fff;--head:#f7f7f7;--ink:#222;--mute:#8a8a8a;--line:#dcdcdc;--acc:#555}
-@media(prefers-color-scheme:dark){:root{--bg:#141414;--card:#212121;--head:#2a2a2a;--ink:#e8e8e8;--mute:#8d8d8d;--line:#363636;--acc:#bbb}}
+:root{--bg:#f5f5f5;--card:#fff;--ink:#222;--mute:#8a8a8a;--line:#e3e3e3;--acc:#555}
+@media(prefers-color-scheme:dark){:root{--bg:#161616;--card:#212121;--ink:#e8e8e8;--mute:#8d8d8d;--line:#333;--acc:#bbb}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif}
 .wrap{max-width:720px;margin:0 auto;padding:12px 14px calc(40px + env(safe-area-inset-bottom))}
@@ -38,16 +38,14 @@ input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--li
 .sw{position:relative;margin:12px 0}
 .sw input.search{margin:0;padding-right:44px}
 .sw .x{position:absolute;right:4px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:var(--mute);font-size:18px;line-height:1;padding:8px 12px}
-.note{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:0 12px 12px;margin-bottom:14px;box-shadow:0 1px 3px rgba(0,0,0,.06)}
-@media(prefers-color-scheme:dark){.note{box-shadow:0 1px 4px rgba(0,0,0,.35)}}
-.note.pin{border-color:var(--acc);border-left:3px solid var(--acc)}
+.note{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+.note.pin{border-color:var(--acc)}
 .txt{white-space:pre-wrap;word-break:break-word}
 .txt a{color:var(--acc)}
 .txt.clamp{max-height:9.6em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}
 .imgs{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .imgs img{max-width:100%;max-height:260px;border-radius:8px;border:1px solid var(--line);min-height:40px;min-width:40px;background:var(--bg)}
-.meta{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin:0 -12px 10px;padding:8px 12px;background:var(--head);border-bottom:1px solid var(--line);border-radius:11px 11px 0 0;font-size:12px;color:var(--mute)}
-.note.pin>.meta{border-top-left-radius:9px}
+.meta{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin-top:8px;font-size:12px;color:var(--mute)}
 .meta button{padding:2px 8px;font-size:12px}
 .pic{display:flex;flex-direction:column;gap:4px;align-items:flex-start;max-width:100%}
 .pic button{font-size:12px;padding:2px 8px}
@@ -410,7 +408,7 @@ function openTrash(){
           persist();render();syncNow();draw();
         }
       });
-      m.append(tm,sp,purge,restore);c.append(m,t);sc.append(c);
+      m.append(tm,sp,purge,restore);c.append(t,m);sc.append(c);
     }
   };
   bar.append(closeBtn,title,emptyBtn);o.append(bar,sc);document.body.append(o);
@@ -455,7 +453,7 @@ function openEditor(n){
   const saved=editPosMap[n.id];
   const initPos=(!saved||saved.atEnd)?ta.value.length:Math.min(saved.pos||0,ta.value.length);
   const initTop=(!saved||saved.atEnd)?null:(typeof saved.top==='number'?saved.top:null);
-  let hasEdited=false,userTapped=false,userInteracted=false,jumpBack=null,needScrollTop=false;
+  let hasEdited=false,userTapped=false,userInteracted=false,jumpBack=null;
   const openedAt=Date.now();
 
   const targetScrollTop=(pos,savedTop)=>{
@@ -523,13 +521,9 @@ function openEditor(n){
     const wasDocEnd=cur>=ta.value.length;
 
     const v=autoStamp?stampNew(base,ta.value,edSkip):ta.value;
-    const changed=v!==(n.text||'');
-    if(changed){
-      delete n.hist; // 顺便清理以前版本残留的 hist 占用
-      n.text=v;
-      touch(n);
-      needScrollTop=true;
-    }
+    let changed=v!==(n.text||'');
+    if('hist' in n){delete n.hist;changed=true} // 自动清理以前版本残留的 hist 占用
+    if(changed){n.text=v;touch(n)}
     if(v!==base||hasEdited||userTapped){
       const vLines=v.split('\n');
       const tl=Math.min(lineIdx,vLines.length-1);
@@ -543,11 +537,6 @@ function openEditor(n){
     if(hasEdited)saveEditPos(n.id,{pos:ta.selectionStart,top:ta.scrollTop,atEnd:ta.selectionStart>=ta.value.length});
   }; // 切到别的 App：只存草稿，不加时间
   // 关闭编辑页；back=true 表示由手机返回键触发（历史记录已经退了一格）
-  const scrollToEdited=()=>{
-    const card=document.querySelector('#list .note[data-id="'+n.id+'"]');
-    if(card&&card.previousElementSibling)card.scrollIntoView({block:'start'});
-    else window.scrollTo(0,0);
-  };
   const close=(byBack)=>{
     if(!editorOpen)return;editorOpen=null;
     if(vv){vv.removeEventListener('resize',fit);vv.removeEventListener('scroll',fit)}
@@ -555,11 +544,6 @@ function openEditor(n){
     document.removeEventListener('visibilitychange',onHide);
     document.body.style.overflow=oldOverflow;o.remove();
     if(!byBack&&history.state&&history.state.ed)history.back();
-    if(needScrollTop){
-      scrollToEdited();
-      requestAnimationFrame(scrollToEdited);
-      setTimeout(scrollToEdited,40);
-    }
   };
   const onHide=()=>{if(document.hidden)draft()}; // 切到别的 App 也自动保存
   const bar=document.createElement('div');bar.className='bar';
@@ -675,19 +659,30 @@ function render(){
   const y=window.scrollY; // 重绘列表会让页面瞬间变短导致跳回顶部，先记住位置，画完再恢复
   const q=$('#q').value.trim().toLowerCase();
   const list=Object.values(notes).filter(n=>!n.deleted&&(!q||(n.text||'').toLowerCase().includes(q)))
-    .sort((a,b)=>(b.pinned-a.pinned)||((b.updated||b.created)-(a.updated||a.created)));
+    .sort((a,b)=>(b.pinned-a.pinned)||(b.created-a.created));
   const box=$('#list');box.innerHTML='';
   if(!list.length){
     box.innerHTML='<div class="empty">'+(q?'没有找到':'还没有记录')+'</div>';
   }else{
     for(const n of list){
-      const c=document.createElement('div');c.className='note'+(n.pinned?' pin':'');c.dataset.id=n.id;
+      const c=document.createElement('div');c.className='note'+(n.pinned?' pin':'');
       if(editing===n.id){
         const ta=document.createElement('textarea');ta.value=n.text||'';ta.style.minHeight='100px';
         const row=document.createElement('div');row.className='row';
         row.append(btn('取消',()=>{editing=null;render()}),
           Object.assign(btn('保存',()=>{editing=null;n.text=ta.value;touch(n)}),{className:'pri'}));
         c.append(ta,row);box.append(c);setTimeout(()=>ta.focus(),0);continue;
+      }
+      const t=document.createElement('div');t.className='txt clamp';linkify(t,n.text||'');c.append(t);
+      if(n.files?.length){
+        const g=document.createElement('div');g.className='imgs';
+        for(const f of n.files){
+          const w=document.createElement('div');w.className='pic';
+          const im=document.createElement('img');im.loading='lazy';
+          w.append(im,btn('💾 保存到手机',()=>savePic(f)));g.append(w);
+          imgUrl(f.file).then(u=>{im.src=u;im.onclick=()=>openBox(u,f)}).catch(()=>{im.alt='图片加载失败'});
+        }
+        c.append(g);
       }
       const m=document.createElement('div');m.className='meta';
       const tm=document.createElement('span');tm.textContent=(n.pinned?'📌 ':'')+fmt(n.created);
@@ -703,19 +698,7 @@ function render(){
         btn(n.pinned?'取消置顶':'置顶',()=>{n.pinned=!n.pinned;touch(n)}),
         btn('编辑',()=>openEditor(n)),
         btn('删除',()=>{if(confirm('删除这条？')){n.deleted=true;touch(n);showToast('已移入回收站','撤销',()=>{n.deleted=false;touch(n)})}}));
-      const t=document.createElement('div');t.className='txt clamp';linkify(t,n.text||'');
-      c.append(m,t);
-      if(n.files?.length){
-        const g=document.createElement('div');g.className='imgs';
-        for(const f of n.files){
-          const w=document.createElement('div');w.className='pic';
-          const im=document.createElement('img');im.loading='lazy';
-          w.append(im,btn('💾 保存到手机',()=>savePic(f)));g.append(w);
-          imgUrl(f.file).then(u=>{im.src=u;im.onclick=()=>openBox(u,f)}).catch(()=>{im.alt='图片加载失败'});
-        }
-        c.append(g);
-      }
-      box.append(c);
+      c.append(m);box.append(c);
       // 折叠：内容超出 6 行才出现展开/收起按钮
       if(t.scrollHeight>t.clientHeight+2){
         const open=openSet.has(n.id);if(open)t.classList.remove('clamp');
@@ -760,9 +743,9 @@ $('#c_save').onclick=async()=>{
 render();
 if(cfg)syncNow();else showSetup(true);
 </script>
-<!-- 长笔记：展开时顶部操作栏吸顶，收起后滚回卡片开头 -->
+<!-- 长笔记：收起按钮吸底 -->
 <style>
-.note.open>.meta{position:sticky;top:0;z-index:2}
+.note.open>.meta,.box.open>.row{position:sticky;bottom:env(safe-area-inset-bottom);z-index:2;background:var(--card);padding:8px 0;border-top:1px solid var(--line)}
 .note,#main>.box{scroll-margin-top:8px}
 </style>
 <script>
@@ -770,6 +753,8 @@ if(cfg)syncNow();else showSetup(true);
   const isFold=b=>b&&b.textContent==='收起';
   const mark=()=>{
     document.querySelectorAll('#list .note').forEach(c=>c.classList.toggle('open',[...c.querySelectorAll('.meta button')].some(isFold)));
+    const e=document.querySelector('#inp_exp');
+    e.closest('.box').classList.toggle('open',isFold(e)&&!e.classList.contains('hide'));
   };
   const main=document.querySelector('#main');
   new MutationObserver(mark).observe(main,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
