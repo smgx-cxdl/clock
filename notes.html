@@ -75,6 +75,8 @@ input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--li
 .thumbs{display:flex;gap:6px;flex-wrap:wrap}
 .thumbs span{font-size:12px;background:var(--bg);border-radius:6px;padding:2px 8px}
 .empty{text-align:center;color:var(--mute);padding:40px 0}
+.more{text-align:center;padding:8px 0 4px}
+.more button{font-size:13px;color:var(--mute)}
 .toast{position:fixed;left:50%;bottom:calc(18px + env(safe-area-inset-bottom));transform:translateX(-50%);z-index:12;background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:10px;display:flex;align-items:center;gap:12px;font-size:14px;box-shadow:0 4px 16px rgba(0,0,0,.2)}
 .toast button{padding:3px 10px;font-size:13px;border-color:transparent;background:var(--acc);color:#fff}
 .help{font-size:13px;color:var(--mute);line-height:1.7;margin:0 0 12px}
@@ -100,6 +102,7 @@ input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--li
       2. 头像 → Settings → Developer settings → Fine-grained tokens → 新建：只选这个仓库，权限 <b>Contents: Read and write</b>。<br>
       3. 把下面三项填好。Token 只保存在这台设备的浏览器里。
     </p>
+    <div class="help" id="c_info" style="margin:0 0 10px"></div>
     <label>GitHub 用户名</label><input class="f" id="c_owner" autocapitalize="off" autocomplete="off">
     <label>仓库名</label><input class="f" id="c_repo" autocapitalize="off" autocomplete="off" placeholder="my-notes">
     <label>Token</label><input class="f" id="c_token" type="password" autocomplete="off">
@@ -130,12 +133,98 @@ input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--li
 const $=s=>document.querySelector(s);
 const jget=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
 let cfg=jget('gh.cfg',null);
-let notes=jget('gh.notes',{});
-let editPosMap=jget('gh.editPos',{});
+let notes={};
+let editPosMap={};
 let pending=[];
 let editing=null;
-const persist=()=>localStorage.setItem('gh.notes',JSON.stringify(notes));
-const saveEditPos=(id,info)=>{editPosMap[id]=info;try{localStorage.setItem('gh.editPos',JSON.stringify(editPosMap))}catch(e){}};
+
+/* ---------- IndexedDB 本地缓存（不占 5MB localStorage） ---------- */
+const IDB_NAME='gh-notes-db',IDB_STORE='kv';
+let idbPromise=null,useIDB=true,saveQueue=Promise.resolve();
+function openIDB(){
+  if(idbPromise)return idbPromise;
+  idbPromise=new Promise((res,rej)=>{
+    if(!window.indexedDB)return rej(new Error('no idb'));
+    const req=indexedDB.open(IDB_NAME,1);
+    req.onupgradeneeded=()=>{
+      const db=req.result;
+      if(!db.objectStoreNames.contains(IDB_STORE))db.createObjectStore(IDB_STORE);
+    };
+    req.onsuccess=()=>res(req.result);
+    req.onerror=()=>rej(req.error||new Error('idb open err'));
+    req.onblocked=()=>rej(new Error('idb blocked'));
+  });
+  return idbPromise;
+}
+async function idbGet(key){
+  const db=await openIDB();
+  return new Promise((res,rej)=>{
+    const tx=db.transaction(IDB_STORE,'readonly');
+    const r=tx.objectStore(IDB_STORE).get(key);
+    r.onsuccess=()=>res(r.result);
+    r.onerror=()=>rej(r.error);
+  });
+}
+async function idbSet(key,val){
+  const db=await openIDB();
+  return new Promise((res,rej)=>{
+    const tx=db.transaction(IDB_STORE,'readwrite');
+    tx.objectStore(IDB_STORE).put(val,key);
+    tx.oncomplete=()=>res();
+    tx.onerror=()=>rej(tx.error);
+    tx.onabort=()=>rej(tx.error||new Error('idb abort'));
+  });
+}
+async function idbClear(){
+  const db=await openIDB();
+  return new Promise((res,rej)=>{
+    const tx=db.transaction(IDB_STORE,'readwrite');
+    tx.objectStore(IDB_STORE).clear();
+    tx.oncomplete=()=>res();
+    tx.onerror=()=>rej(tx.error);
+  });
+}
+async function initLocal(){
+  try{
+    const lsNotes=jget('gh.notes',null);
+    const lsPos=jget('gh.editPos',null);
+    const idbNotes=await idbGet('notes');
+    const idbPos=await idbGet('editPos');
+    if(idbNotes!==undefined){
+      notes=lsNotes?merge(idbNotes,lsNotes):idbNotes;
+      if(lsNotes)await idbSet('notes',notes);
+    }else{
+      notes=lsNotes||{};
+      await idbSet('notes',notes);
+    }
+    if(idbPos!==undefined){
+      editPosMap=lsPos?{...lsPos,...idbPos}:idbPos;
+      if(lsPos)await idbSet('editPos',editPosMap);
+    }else{
+      editPosMap=lsPos||{};
+      await idbSet('editPos',editPosMap);
+    }
+    // 迁移成功后再释放原本占用 5MB 配额的 localStorage 空间
+    localStorage.removeItem('gh.notes');
+    localStorage.removeItem('gh.editPos');
+  }catch(e){
+    useIDB=false;
+    notes=jget('gh.notes',{});
+    editPosMap=jget('gh.editPos',{});
+  }
+}
+
+const persist=()=>{
+  if(!useIDB){try{localStorage.setItem('gh.notes',JSON.stringify(notes))}catch(e){}return}
+  saveQueue=saveQueue.then(()=>idbSet('notes',notes)).catch(()=>{
+    try{localStorage.setItem('gh.notes',JSON.stringify(notes))}catch(e){}
+  });
+};
+const saveEditPos=(id,info)=>{
+  editPosMap[id]=info;
+  if(!useIDB){try{localStorage.setItem('gh.editPos',JSON.stringify(editPosMap))}catch(e){}return}
+  saveQueue=saveQueue.then(()=>idbSet('editPos',editPosMap)).catch(()=>{});
+};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const status=t=>$('#stat').textContent=t;
 
@@ -760,12 +849,14 @@ $('#clr').onclick=()=>{
   inpSkip.clear();inpStamp.reset();
   inpOpen=false;syncInpExp();
 };
+const PAGE_SIZE=30;
+let curList=[],shownCount=PAGE_SIZE,moreEl=null,moreObs=null;
 const qBox=$('#q'),qX=$('#qx');
-qBox.oninput=()=>{qX.classList.toggle('hide',!qBox.value);render()};
-qX.onclick=()=>{qBox.value='';qX.classList.add('hide');render()};            // ✕ 一键清空搜索
+qBox.oninput=()=>{qX.classList.toggle('hide',!qBox.value);shownCount=PAGE_SIZE;render()};
+qX.onclick=()=>{qBox.value='';qX.classList.add('hide');shownCount=PAGE_SIZE;render()};            // ✕ 一键清空搜索
 qBox.addEventListener('keydown',e=>{if(e.key==='Escape')qX.click()});
 
-/* ---------- 渲染 ---------- */
+/* ---------- 渲染（分页每次 30 条，避免长列表卡顿） ---------- */
 const fmt=t=>{const d=new Date(t);return (d.getMonth()+1)+'月'+d.getDate()+'日 '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
 function linkify(el,text){
   const re=/(https?:\/\/[^\s<>"]+)/g;let last=0,m;
@@ -779,71 +870,106 @@ function linkify(el,text){
 const openSet=new Set(); // 已展开的笔记 id（刷新同步后保持）
 function btn(label,fn){const b=document.createElement('button');b.textContent=label;b.onclick=fn;return b}
 
+function mountCard(box,n,beforeEl){
+  const c=document.createElement('div');c.className='note'+(n.pinned?' pin':'');
+  c.dataset.id=n.id;
+  if(editing===n.id){
+    const ta=document.createElement('textarea');ta.value=n.text||'';ta.style.minHeight='100px';
+    const row=document.createElement('div');row.className='row';
+    row.append(btn('取消',()=>{editing=null;render()}),
+      Object.assign(btn('保存',()=>{editing=null;n.text=ta.value;touch(n)}),{className:'pri'}));
+    c.append(ta,row);box.insertBefore(c,beforeEl||null);setTimeout(()=>ta.focus(),0);return;
+  }
+  const tw=document.createElement('div');tw.className='txt-wrap';
+  const t=document.createElement('div');t.className='txt clamp';linkify(t,n.text||'');
+  const sb=document.createElement('div');sb.className='sb hide';
+  const sbt=document.createElement('div');sbt.className='sb-t';
+  sb.append(sbt);tw.append(t,sb);c.append(tw);
+  const syncSb=bindSb(t,sb,sbt,null,()=>!t.classList.contains('clamp'));
+
+  if(n.files?.length){
+    const g=document.createElement('div');g.className='imgs';
+    for(const f of n.files){
+      const w=document.createElement('div');w.className='pic';
+      const im=document.createElement('img');im.loading='lazy';
+      w.append(im,btn('💾 保存到手机',()=>savePic(f)));g.append(w);
+      imgUrl(f.file).then(u=>{im.src=u;im.onclick=()=>openBox(u,f)}).catch(()=>{im.alt='图片加载失败'});
+    }
+    c.append(g);
+  }
+  const m=document.createElement('div');m.className='meta';
+  const tm=document.createElement('span');tm.textContent=(n.pinned?'📌 ':'')+fmt(n.created);
+  const sp=document.createElement('span');sp.style.flex='1';
+  m.append(tm,sp,
+    btn('复制',async e=>{
+      const b=e.currentTarget;
+      if(await copyText(n.text||'')){
+        b.textContent='已复制';
+        setTimeout(()=>{if(b.isConnected)b.textContent='复制'},1500);
+      }
+    }),
+    btn(n.pinned?'取消置顶':'置顶',()=>{n.pinned=!n.pinned;touch(n)}),
+    btn('编辑',()=>openEditor(n)),
+    btn('删除',()=>{if(confirm('删除这条？')){n.deleted=true;touch(n);showToast('已移入回收站','撤销',()=>{n.deleted=false;touch(n)})}}));
+  c.append(m);box.insertBefore(c,beforeEl||null);
+  // 折叠：内容超出 6 行才出现展开/收起按钮
+  if(t.scrollHeight>t.clientHeight+2){
+    const open=openSet.has(n.id);
+    if(open){t.classList.remove('clamp');syncSb()}
+    const tg=btn(open?'收起':'展开',()=>{
+      const o=t.classList.toggle('clamp');
+      if(o)t.scrollTop=0;
+      o?openSet.delete(n.id):openSet.add(n.id);
+      tg.textContent=o?'展开':'收起';
+      syncSb();
+    });
+    m.insertBefore(tg,sp.nextSibling);
+  }else t.classList.remove('clamp');
+}
+
+function stopMoreObs(){if(moreObs){moreObs.disconnect();moreObs=null}}
+function loadMore(){
+  if(shownCount>=curList.length)return;
+  const box=$('#list');
+  const prev=shownCount;
+  shownCount=Math.min(curList.length,shownCount+PAGE_SIZE);
+  for(const n of curList.slice(prev,shownCount))mountCard(box,n,moreEl);
+  syncMore();
+}
+function syncMore(){
+  stopMoreObs();
+  if(shownCount>=curList.length){
+    if(moreEl){moreEl.remove();moreEl=null}
+    return;
+  }
+  const box=$('#list');
+  if(!moreEl){
+    moreEl=document.createElement('div');
+    moreEl.className='more';
+    moreEl.append(btn('',loadMore));
+    box.append(moreEl);
+  }
+  moreEl.firstChild.textContent='加载更多（还有 '+(curList.length-shownCount)+' 条）';
+  if(window.IntersectionObserver){
+    moreObs=new IntersectionObserver(es=>{
+      if(es.some(e=>e.isIntersecting))loadMore();
+    },{rootMargin:'240px'});
+    moreObs.observe(moreEl);
+  }
+}
+
 function render(){
   const y=window.scrollY; // 重绘列表会让页面瞬间变短导致跳回顶部，先记住位置，画完再恢复
+  stopMoreObs();moreEl=null;
   const q=$('#q').value.trim().toLowerCase();
-  const list=Object.values(notes).filter(n=>!n.deleted&&(!q||(n.text||'').toLowerCase().includes(q)))
+  curList=Object.values(notes).filter(n=>!n.deleted&&(!q||(n.text||'').toLowerCase().includes(q)))
     .sort((a,b)=>((b.pinned?1:0)-(a.pinned?1:0))||((b.updated||b.created||0)-(a.updated||a.created||0)));
   const box=$('#list');box.innerHTML='';
-  if(!list.length){
+  if(!curList.length){
     box.innerHTML='<div class="empty">'+(q?'没有找到':'还没有记录')+'</div>';
   }else{
-    for(const n of list){
-      const c=document.createElement('div');c.className='note'+(n.pinned?' pin':'');
-      c.dataset.id=n.id;
-      if(editing===n.id){
-        const ta=document.createElement('textarea');ta.value=n.text||'';ta.style.minHeight='100px';
-        const row=document.createElement('div');row.className='row';
-        row.append(btn('取消',()=>{editing=null;render()}),
-          Object.assign(btn('保存',()=>{editing=null;n.text=ta.value;touch(n)}),{className:'pri'}));
-        c.append(ta,row);box.append(c);setTimeout(()=>ta.focus(),0);continue;
-      }
-      const tw=document.createElement('div');tw.className='txt-wrap';
-      const t=document.createElement('div');t.className='txt clamp';linkify(t,n.text||'');
-      const sb=document.createElement('div');sb.className='sb hide';
-      const sbt=document.createElement('div');sbt.className='sb-t';
-      sb.append(sbt);tw.append(t,sb);c.append(tw);
-      const syncSb=bindSb(t,sb,sbt,null,()=>!t.classList.contains('clamp'));
-
-      if(n.files?.length){
-        const g=document.createElement('div');g.className='imgs';
-        for(const f of n.files){
-          const w=document.createElement('div');w.className='pic';
-          const im=document.createElement('img');im.loading='lazy';
-          w.append(im,btn('💾 保存到手机',()=>savePic(f)));g.append(w);
-          imgUrl(f.file).then(u=>{im.src=u;im.onclick=()=>openBox(u,f)}).catch(()=>{im.alt='图片加载失败'});
-        }
-        c.append(g);
-      }
-      const m=document.createElement('div');m.className='meta';
-      const tm=document.createElement('span');tm.textContent=(n.pinned?'📌 ':'')+fmt(n.created);
-      const sp=document.createElement('span');sp.style.flex='1';
-      m.append(tm,sp,
-        btn('复制',async e=>{
-          const b=e.currentTarget;
-          if(await copyText(n.text||'')){
-            b.textContent='已复制';
-            setTimeout(()=>{if(b.isConnected)b.textContent='复制'},1500);
-          }
-        }),
-        btn(n.pinned?'取消置顶':'置顶',()=>{n.pinned=!n.pinned;touch(n)}),
-        btn('编辑',()=>openEditor(n)),
-        btn('删除',()=>{if(confirm('删除这条？')){n.deleted=true;touch(n);showToast('已移入回收站','撤销',()=>{n.deleted=false;touch(n)})}}));
-      c.append(m);box.append(c);
-      // 折叠：内容超出 6 行才出现展开/收起按钮
-      if(t.scrollHeight>t.clientHeight+2){
-        const open=openSet.has(n.id);
-        if(open){t.classList.remove('clamp');syncSb()}
-        const tg=btn(open?'收起':'展开',()=>{
-          const o=t.classList.toggle('clamp');
-          if(o)t.scrollTop=0;
-          o?openSet.delete(n.id):openSet.add(n.id);
-          tg.textContent=o?'展开':'收起';
-          syncSb();
-        });
-        m.insertBefore(tg,sp.nextSibling);
-      }else t.classList.remove('clamp');
-    }
+    for(const n of curList.slice(0,shownCount))mountCard(box,n,null);
+    syncMore();
   }
   window.scrollTo(0,y);
 }
@@ -855,14 +981,18 @@ function showSetup(on){
   if(on){
     $('#c_owner').value=cfg?.owner||'';$('#c_repo').value=cfg?.repo||'';
     $('#c_token').value=cfg?.token||'';$('#c_branch').value=cfg?.branch||'main';
+    const act=Object.values(notes).filter(n=>!n.deleted).length;
+    const kb=(new Blob([JSON.stringify(notes)]).size/1024).toFixed(1);
+    $('#c_info').textContent=(useIDB?'本机缓存：IndexedDB（不占 5MB localStorage）':'本机缓存：localStorage')+' · 共 '+act+' 条笔记（约 '+kb+' KB）';
   }else syncInpExp();
 }
 $('#gear').onclick=()=>showSetup(true);
 $('#c_cancel').onclick=()=>showSetup(!cfg);
-$('#c_clear').onclick=()=>{
+$('#c_clear').onclick=async()=>{
   if(confirm('清除本机保存的设置和笔记缓存？（仓库里的笔记不受影响）')){
     localStorage.removeItem('gh.cfg');localStorage.removeItem('gh.notes');localStorage.removeItem('gh.editPos');
-    cfg=null;notes={};editPosMap={};render();showSetup(true);
+    if(useIDB){saveQueue=saveQueue.then(()=>idbClear()).catch(()=>{});await saveQueue}
+    cfg=null;notes={};editPosMap={};shownCount=PAGE_SIZE;render();showSetup(true);
   }
 };
 $('#c_save').onclick=async()=>{
@@ -874,8 +1004,13 @@ $('#c_save').onclick=async()=>{
   showSetup(false);syncNow();
 };
 
-render();
-if(cfg)syncNow();else showSetup(true);
+if(!cfg)showSetup(true);
+(async()=>{
+  await initLocal();
+  if(!$('#setup').classList.contains('hide'))showSetup(true);
+  render();
+  if(cfg)syncNow();
+})();
 </script>
 <!-- 长笔记：收起按钮吸底 -->
 <style>
@@ -891,7 +1026,7 @@ if(cfg)syncNow();else showSetup(true);
     e.closest('.box').classList.toggle('open',isFold(e)&&!e.classList.contains('hide'));
   };
   const main=document.querySelector('#main');
-  new MutationObserver(mark,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
+  new MutationObserver(mark).observe(main,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
   main.addEventListener('click',ev=>{
     const b=ev.target.closest('button');
     if(!isFold(b))return;
