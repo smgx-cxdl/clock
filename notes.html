@@ -36,9 +36,14 @@ button.off{color:var(--mute)}
 .ico,button,.thumbs span,.meta span{filter:grayscale(1)}
 .sp{flex:1}
 input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font:inherit;outline:0}
-.sw{position:relative;margin:12px 0}
+.sw{position:relative;margin:12px 0 8px}
 .sw input.search{margin:0;padding-right:44px}
 .sw .x{position:absolute;right:4px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:var(--mute);font-size:18px;line-height:1;padding:8px 12px}
+.cats{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.cats button{padding:3px 9px;font-size:12px;border-radius:99px;color:var(--mute)}
+.cats button.on{background:var(--acc);border-color:var(--acc);color:var(--bg)}
+select.cat-sel{font:inherit;font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--mute);border-radius:8px;padding:2px 6px;max-width:110px;outline:0;cursor:pointer}
+select.cat-sel.has-cat{border-color:var(--acc);color:var(--acc)}
 .note{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
 .note.pin{border-color:var(--acc)}
 .txt-wrap{position:relative}
@@ -117,6 +122,7 @@ input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--li
       <div class="row">
         <button id="attach">🖼 图片</button>
         <button id="stamp_tog" class="on">🕒 自动时间</button>
+        <select id="inp_cat" class="cat-sel" title="选择分类"></select>
         <input type="file" id="file" accept="image/*" multiple hidden>
         <span class="sp"></span>
         <button id="inp_exp" class="hide">展开</button>
@@ -125,6 +131,7 @@ input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--li
       </div>
     </div>
     <div class="sw"><input class="search" id="q" placeholder="搜索…" enterkeyhint="search" autocomplete="off"><button class="x hide" id="qx" aria-label="清空搜索">✕</button></div>
+    <div class="cats" id="cats"></div>
     <div id="list"></div>
   </div>
 </div>
@@ -135,8 +142,11 @@ const jget=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){re
 let cfg=jget('gh.cfg',null);
 let notes={};
 let editPosMap={};
+let customCats=[];
 let pending=[];
 let editing=null;
+const DEFAULT_CATS=['看书记录','网络复制','生活记录','备份文件','网址'];
+let curCat='__all__';
 
 /* ---------- IndexedDB 本地缓存（不占 5MB localStorage） ---------- */
 const IDB_NAME='gh-notes-db',IDB_STORE='kv';
@@ -190,6 +200,7 @@ async function initLocal(){
     const lsPos=jget('gh.editPos',null);
     const idbNotes=await idbGet('notes');
     const idbPos=await idbGet('editPos');
+    const idbCats=await idbGet('cats');
     if(idbNotes!==undefined){
       notes=lsNotes?merge(idbNotes,lsNotes):idbNotes;
       if(lsNotes)await idbSet('notes',notes);
@@ -204,6 +215,7 @@ async function initLocal(){
       editPosMap=lsPos||{};
       await idbSet('editPos',editPosMap);
     }
+    customCats=Array.isArray(idbCats)?idbCats:[];
     // 迁移成功后再释放原本占用 5MB 配额的 localStorage 空间
     localStorage.removeItem('gh.notes');
     localStorage.removeItem('gh.editPos');
@@ -225,8 +237,41 @@ const saveEditPos=(id,info)=>{
   if(!useIDB){try{localStorage.setItem('gh.editPos',JSON.stringify(editPosMap))}catch(e){}return}
   saveQueue=saveQueue.then(()=>idbSet('editPos',editPosMap)).catch(()=>{});
 };
+const saveCustomCats=()=>{
+  if(!useIDB)return;
+  saveQueue=saveQueue.then(()=>idbSet('cats',customCats)).catch(()=>{});
+};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const status=t=>$('#stat').textContent=t;
+
+/* ---------- 分类工具 ---------- */
+function allCats(){
+  const set=new Set(DEFAULT_CATS);
+  for(const c of customCats)if(c)set.add(c);
+  for(const n of Object.values(notes))if(!n.deleted&&n.cat)set.add(n.cat);
+  return[...set];
+}
+function askNewCat(){
+  const name=(prompt('输入新分类名称：')||'').trim().slice(0,20);
+  if(!name||name==='全部'||name==='未分类')return'';
+  if(!DEFAULT_CATS.includes(name)&&!customCats.includes(name)){
+    customCats.push(name);
+    saveCustomCats();
+  }
+  return name;
+}
+function fillCatSel(sel,val,allowNew){
+  sel.innerHTML='';
+  const o0=document.createElement('option');o0.value='';o0.textContent='未分类';sel.append(o0);
+  for(const c of allCats()){
+    const o=document.createElement('option');o.value=c;o.textContent=c;sel.append(o);
+  }
+  if(allowNew){
+    const oNew=document.createElement('option');oNew.value='__new__';oNew.textContent='+ 新建分类…';sel.append(oNew);
+  }
+  sel.value=val||'';
+  sel.classList.toggle('has-cat',!!sel.value);
+}
 
 /* ---------- base64 ---------- */
 function bufB64(buf){
@@ -586,7 +631,7 @@ function openTrash(){
       const c=document.createElement('div');c.className='note';
       const t=document.createElement('div');t.className='txt';t.textContent=n.text||(n.files?.length?'[图片笔记]':'(空)');
       const m=document.createElement('div');m.className='meta';
-      const tm=document.createElement('span');tm.textContent='删除于 '+fmt(n.updated||n.created);
+      const tm=document.createElement('span');tm.textContent=(n.cat?'['+n.cat+'] · ':'')+'删除于 '+fmt(n.updated||n.created);
       const sp=document.createElement('span');sp.className='sp';
       const restore=btn('恢复',()=>{n.deleted=false;touch(n);draw()});
       restore.className='pri';
@@ -794,8 +839,18 @@ function renderThumbs(){
   $('#thumbs').innerHTML='';
   pending.forEach((a,i)=>{const s=document.createElement('span');s.textContent='🖼 '+a.name+' ✕';s.onclick=()=>{pending.splice(i,1);renderThumbs()};$('#thumbs').append(s)});
 }
-const inp=$('#inp'),inpExp=$('#inp_exp');
-let inpOpen=false;
+const inp=$('#inp'),inpExp=$('#inp_exp'),inpCat=$('#inp_cat');
+let inpOpen=false,lastInpCat='';
+inpCat.onchange=()=>{
+  if(inpCat.value==='__new__'){
+    const name=askNewCat();
+    if(name){lastInpCat=name;renderCats();inpCat.value=name}
+    else inpCat.value=lastInpCat;
+  }else{
+    lastInpCat=inpCat.value;
+  }
+  inpCat.classList.toggle('has-cat',!!inpCat.value);
+};
 function syncInpExp(){
   if(inpOpen){
     const sy=window.scrollY;
@@ -834,19 +889,26 @@ inp.addEventListener('paste',e=>{
 inp.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey))add()});
 
 /* ---------- 增删改 ---------- */
+function defaultDraftCat(){return (curCat==='__all__' || curCat==='__none__')?'':curCat}
 function add(){
   const raw=inp.value.trim();
   const text=inpStamp.get()?stampNew('',raw,inpSkip):raw;
   inpSkip.clear();inpStamp.reset();
   if(!text&&!pending.length)return;
-  touch({id:uid(),text,files:pending,pinned:false,deleted:false,created:Date.now()});
+  const cat=inpCat.value==='__new__'?'':inpCat.value;
+  touch({id:uid(),text,files:pending,cat,pinned:false,deleted:false,created:Date.now()});
+  if(curCat!=='__all__' && ((curCat==='__none__'&&cat) || (curCat!=='__none__'&&cat!==curCat))){
+    showToast('已保存到「'+(cat||'未分类')+'」',null,null,2500);
+  }
   inp.value='';pending=[];renderThumbs();
+  lastInpCat=defaultDraftCat();inpCat.value=lastInpCat;inpCat.classList.toggle('has-cat',!!inpCat.value);
   inpOpen=false;syncInpExp();
 }
 $('#add').onclick=add;
 $('#clr').onclick=()=>{
   inp.value='';pending=[];renderThumbs();
   inpSkip.clear();inpStamp.reset();
+  lastInpCat=defaultDraftCat();inpCat.value=lastInpCat;inpCat.classList.toggle('has-cat',!!inpCat.value);
   inpOpen=false;syncInpExp();
 };
 const PAGE_SIZE=30;
@@ -856,7 +918,7 @@ qBox.oninput=()=>{qX.classList.toggle('hide',!qBox.value);shownCount=PAGE_SIZE;r
 qX.onclick=()=>{qBox.value='';qX.classList.add('hide');shownCount=PAGE_SIZE;render()};            // ✕ 一键清空搜索
 qBox.addEventListener('keydown',e=>{if(e.key==='Escape')qX.click()});
 
-/* ---------- 渲染（分页每次 30 条，避免长列表卡顿） ---------- */
+/* ---------- 分类栏 + 渲染（分页每次 30 条） ---------- */
 const fmt=t=>{const d=new Date(t);return (d.getMonth()+1)+'月'+d.getDate()+'日 '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
 function linkify(el,text){
   const re=/(https?:\/\/[^\s<>"]+)/g;let last=0,m;
@@ -869,6 +931,49 @@ function linkify(el,text){
 }
 const openSet=new Set(); // 已展开的笔记 id（刷新同步后保持）
 function btn(label,fn){const b=document.createElement('button');b.textContent=label;b.onclick=fn;return b}
+
+function renderCats(){
+  const counts=new Map();
+  let total=0,noneCount=0;
+  for(const n of Object.values(notes)){
+    if(n.deleted)continue;
+    total++;
+    if(n.cat)counts.set(n.cat,(counts.get(n.cat)||0)+1);
+    else noneCount++;
+  }
+  const cats=allCats();
+  if(curCat!=='__all__'&&curCat!=='__none__'&&!cats.includes(curCat))curCat='__all__';
+
+  const bar=$('#cats');bar.innerHTML='';
+  const addPill=(id,label)=>{
+    const b=btn(label,()=>{
+      curCat=id;shownCount=PAGE_SIZE;
+      if(!inp.value.trim()&&!pending.length){
+        lastInpCat=defaultDraftCat();
+      }
+      render();
+    });
+    if(curCat===id)b.className='on';
+    bar.append(b);
+  };
+  addPill('__all__','全部 '+total);
+  for(const c of cats){
+    const n=counts.get(c)||0;
+    addPill(c,n?(c+' '+n):c);
+  }
+  if(noneCount>0||curCat==='__none__')addPill('__none__','未分类 '+noneCount);
+  const addBtn=btn('+',()=>{
+    const name=askNewCat();
+    if(!name)return;
+    curCat=name;shownCount=PAGE_SIZE;
+    if(!inp.value.trim()&&!pending.length)lastInpCat=name;
+    render();
+  });
+  addBtn.title='新建分类';
+  bar.append(addBtn);
+
+  fillCatSel(inpCat,lastInpCat,true);
+}
 
 function mountCard(box,n,beforeEl){
   const c=document.createElement('div');c.className='note'+(n.pinned?' pin':'');
@@ -899,8 +1004,20 @@ function mountCard(box,n,beforeEl){
   }
   const m=document.createElement('div');m.className='meta';
   const tm=document.createElement('span');tm.textContent=(n.pinned?'📌 ':'')+fmt(n.created);
+  const catSel=document.createElement('select');catSel.className='cat-sel';catSel.title='修改分类';
+  fillCatSel(catSel,n.cat||'',true);
+  catSel.onchange=()=>{
+    let v=catSel.value;
+    if(v==='__new__'){
+      v=askNewCat();
+      if(!v){catSel.value=n.cat||'';return}
+    }
+    if((n.cat||'')===v)return;
+    n.cat=v;
+    touch(n);
+  };
   const sp=document.createElement('span');sp.style.flex='1';
-  m.append(tm,sp,
+  m.append(tm,catSel,sp,
     btn('复制',async e=>{
       const b=e.currentTarget;
       if(await copyText(n.text||'')){
@@ -961,12 +1078,17 @@ function syncMore(){
 function render(){
   const y=window.scrollY; // 重绘列表会让页面瞬间变短导致跳回顶部，先记住位置，画完再恢复
   stopMoreObs();moreEl=null;
+  renderCats();
   const q=$('#q').value.trim().toLowerCase();
-  curList=Object.values(notes).filter(n=>!n.deleted&&(!q||(n.text||'').toLowerCase().includes(q)))
-    .sort((a,b)=>((b.pinned?1:0)-(a.pinned?1:0))||((b.updated||b.created||0)-(a.updated||a.created||0)));
+  curList=Object.values(notes).filter(n=>{
+    if(n.deleted)return false;
+    if(curCat==='__none__'&&n.cat)return false;
+    if(curCat!=='__all__'&&curCat!=='__none__'&&n.cat!==curCat)return false;
+    return !q||(n.text||'').toLowerCase().includes(q);
+  }).sort((a,b)=>((b.pinned?1:0)-(a.pinned?1:0))||((b.updated||b.created||0)-(a.updated||a.created||0)));
   const box=$('#list');box.innerHTML='';
   if(!curList.length){
-    box.innerHTML='<div class="empty">'+(q?'没有找到':'还没有记录')+'</div>';
+    box.innerHTML='<div class="empty">'+(q?'没有找到':(curCat==='__all__'?'还没有记录':'该分类下还没有记录'))+'</div>';
   }else{
     for(const n of curList.slice(0,shownCount))mountCard(box,n,null);
     syncMore();
@@ -992,7 +1114,7 @@ $('#c_clear').onclick=async()=>{
   if(confirm('清除本机保存的设置和笔记缓存？（仓库里的笔记不受影响）')){
     localStorage.removeItem('gh.cfg');localStorage.removeItem('gh.notes');localStorage.removeItem('gh.editPos');
     if(useIDB){saveQueue=saveQueue.then(()=>idbClear()).catch(()=>{});await saveQueue}
-    cfg=null;notes={};editPosMap={};shownCount=PAGE_SIZE;render();showSetup(true);
+    cfg=null;notes={};editPosMap={};customCats=[];curCat='__all__';lastInpCat='';shownCount=PAGE_SIZE;render();showSetup(true);
   }
 };
 $('#c_save').onclick=async()=>{
