@@ -27,6 +27,7 @@ input.f{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:4
 label{font-size:13px;color:var(--mute)}
 .row{display:flex;gap:6px;align-items:center;margin-top:6px;flex-wrap:wrap}
 button{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:8px;padding:6px 12px;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
 button.pri{background:var(--mute);border-color:var(--mute);color:#fff}
 button.on{border-color:var(--acc);color:var(--acc)}
 button.off{color:var(--mute)}
@@ -62,11 +63,14 @@ input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--li
 .ed{position:fixed;top:0;left:0;right:0;bottom:0;z-index:10;background:var(--bg);display:flex;flex-direction:column;box-sizing:border-box;padding:10px 14px calc(10px + env(safe-area-inset-bottom))}
 .ed.sub{z-index:11}
 .ed .bar{display:flex;align-items:center;gap:4px;flex-wrap:wrap;max-width:720px;width:100%;margin:0 auto 8px}
-.ed .bar button{padding:5px 8px;font-size:13px;white-space:nowrap}
-.ed .bar button.jump{width:4.4em;padding-left:0;padding-right:0;text-align:center}
-@media(max-width:380px){.ed .bar{gap:3px}.ed .bar button{padding:5px 6px}.ed .bar button.jump{width:4.2em}}
+.ed .bar button{padding:5px 7px;font-size:13px;white-space:nowrap}
+@media(max-width:400px){.ed .bar{gap:3px}.ed .bar button{padding:4px 5px;font-size:12px}}
 .ed .bar b{flex:1;font-size:16px}
-.ed textarea{flex:1;width:100%;max-width:720px;margin:0 auto;min-height:0;resize:none;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:16px;line-height:1.6}
+.ed .ta-wrap{flex:1;width:100%;max-width:720px;margin:0 auto;min-height:0;position:relative;display:flex}
+.ed textarea{flex:1;width:100%;height:100%;min-height:0;resize:none;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:16px;line-height:1.6;scrollbar-width:none;-ms-overflow-style:none}
+.ed textarea::-webkit-scrollbar{display:none}
+.ed textarea.has-sb{padding-right:22px}
+.ed .ta-wrap .sb{top:6px;bottom:6px;right:2px}
 .ed .scroll{flex:1;width:100%;max-width:720px;margin:0 auto;overflow-y:auto}
 .thumbs{display:flex;gap:6px;flex-wrap:wrap}
 .thumbs span{font-size:12px;background:var(--bg);border-radius:6px;padding:2px 8px}
@@ -382,6 +386,92 @@ function makeStampTog(b,short,onChange){
   return{get:()=>on,reset:()=>{on=true;sync()}};
 }
 
+/* ---------- 可拖动细滚动条 ---------- */
+function bindSb(el,sb,sbt,onInteract,canShow){
+  const sync=()=>{
+    if(canShow&&!canShow()){
+      el.classList.remove('has-sb');
+      sb.classList.add('hide');
+      return;
+    }
+    const sh=el.scrollHeight,ch=el.clientHeight;
+    if(sh<=ch+2){
+      el.classList.remove('has-sb');
+      sb.classList.add('hide');
+      return;
+    }
+    el.classList.add('has-sb');
+    sb.classList.remove('hide');
+    const sh2=el.scrollHeight,ch2=el.clientHeight;
+    const maxS=Math.max(1,sh2-ch2);
+    const trackH=sb.clientHeight||ch2;
+    const thumbH=Math.max(28,Math.round(trackH*(ch2/sh2)));
+    const maxT=Math.max(1,trackH-thumbH);
+    const top=Math.min(maxT,Math.max(0,Math.round((el.scrollTop/maxS)*maxT)));
+    sbt.style.height=thumbH+'px';
+    sbt.style.transform='translateY('+top+'px)';
+  };
+  el.addEventListener('scroll',sync,{passive:true});
+  if(window.ResizeObserver)new ResizeObserver(sync).observe(el);
+  let dragging=false;
+  const startDrag=(clientY,getNext)=>{
+    dragging=true;
+    onInteract&&onInteract();
+    const rect=sb.getBoundingClientRect();
+    const tr=sbt.getBoundingClientRect();
+    const thumbH=tr.height||28;
+    const maxT=Math.max(1,rect.height-thumbH);
+    const maxS=Math.max(0,el.scrollHeight-el.clientHeight);
+    const off=(clientY>=tr.top&&clientY<=tr.bottom)?(clientY-tr.top):(thumbH/2);
+    const setByY=cy=>{
+      const pos=Math.min(maxT,Math.max(0,cy-rect.top-off));
+      el.scrollTop=(pos/maxT)*maxS;
+      sync();
+    };
+    if(clientY<tr.top||clientY>tr.bottom)setByY(clientY);
+    sb.classList.add('drag');
+    getNext(setByY,()=>{dragging=false;sb.classList.remove('drag')});
+  };
+  sb.addEventListener('pointerdown',e=>{
+    if(e.button>0||dragging)return;
+    e.preventDefault();e.stopPropagation();
+    const pid=e.pointerId;
+    startDrag(e.clientY,(setByY,done)=>{
+      const onMove=ev=>{if(ev.pointerId===pid){ev.preventDefault();setByY(ev.clientY)}};
+      const onEnd=ev=>{
+        if(ev.pointerId!==pid)return;
+        done();
+        removeEventListener('pointermove',onMove);
+        removeEventListener('pointerup',onEnd);
+        removeEventListener('pointercancel',onEnd);
+      };
+      addEventListener('pointermove',onMove,{passive:false});
+      addEventListener('pointerup',onEnd);
+      addEventListener('pointercancel',onEnd);
+    });
+  });
+  sb.addEventListener('touchstart',e=>{
+    e.preventDefault();e.stopPropagation();
+    if(dragging||e.touches.length!==1)return;
+    const tid=e.touches[0].identifier;
+    startDrag(e.touches[0].clientY,(setByY,done)=>{
+      const find=ts=>[...ts].find(t=>t.identifier===tid);
+      const onMove=ev=>{const t=find(ev.touches);if(t){ev.preventDefault();setByY(t.clientY)}};
+      const onEnd=ev=>{
+        if(!find(ev.changedTouches)&&find(ev.touches))return;
+        done();
+        removeEventListener('touchmove',onMove);
+        removeEventListener('touchend',onEnd);
+        removeEventListener('touchcancel',onEnd);
+      };
+      addEventListener('touchmove',onMove,{passive:false});
+      addEventListener('touchend',onEnd);
+      addEventListener('touchcancel',onEnd);
+    });
+  },{passive:false});
+  return sync;
+}
+
 /* ---------- 回收站（恢复误删笔记 + 一键清空） ---------- */
 function openTrash(){
   const o=document.createElement('div');o.className='ed sub';
@@ -451,7 +541,11 @@ let editorOpen=null;
 addEventListener('popstate',()=>{if(editorOpen){editorOpen.save();editorOpen.close(true)}}); // 返回键 = 自动保存并退出
 function openEditor(n){
   const o=document.createElement('div');o.className='ed';
+  const tw=document.createElement('div');tw.className='ta-wrap';
   const ta=document.createElement('textarea');ta.value=n.text||'';
+  const sb=document.createElement('div');sb.className='sb hide';
+  const sbt=document.createElement('div');sbt.className='sb-t';
+  sb.append(sbt);tw.append(ta,sb);
   const vv=window.visualViewport;
   const oldOverflow=document.body.style.overflow;
   const base=n.text||'';                  // 打开编辑时的原文，用它来判断哪些行是新加的
@@ -464,6 +558,8 @@ function openEditor(n){
   const initTop=(!saved||saved.atEnd)?null:(typeof saved.top==='number'?saved.top:null);
   let hasEdited=false,userTapped=false,userInteracted=false,jumpBack=null;
   const openedAt=Date.now();
+  const markInteracted=()=>{userInteracted=true};
+  const syncEdSb=bindSb(ta,sb,sbt,markInteracted);
 
   const targetScrollTop=(pos,savedTop)=>{
     if(pos<=0)return 0;
@@ -481,50 +577,52 @@ function openEditor(n){
     ta.setSelectionRange(pos,pos);
     if(focus)ta.focus({preventScroll:true});
     ta.scrollTop=top;
-    requestAnimationFrame(()=>{ta.scrollTop=top});
+    syncEdSb();
+    requestAnimationFrame(()=>{ta.scrollTop=top;syncEdSb()});
   };
   const fit=()=>{
     o.style.height=(vv?vv.height:innerHeight)+'px';
     o.style.top=(vv?vv.offsetTop:0)+'px';
+    syncEdSb();
     if(!userInteracted&&Date.now()-openedAt<800){
       const top=targetScrollTop(initPos,initTop);
       ta.scrollTop=top;
+      syncEdSb();
     }
   };
 
   const isAtTop=()=>ta.scrollTop<=10&&ta.selectionStart<=8;
+  const isAtEnd=()=>ta.selectionStart>=ta.value.length-2&&ta.scrollTop+ta.clientHeight>=ta.scrollHeight-10;
   const jumpBtn=btn('开头',()=>{
     userInteracted=true;
-    if(isAtTop()){
-      if(jumpBack){
-        const b=jumpBack;jumpBack=null;
-        jumpTo(b.pos,b.top,true);
-      }else{
-        jumpTo(0,0,true);
-      }
-    }else{
-      jumpBack={pos:ta.selectionStart,top:ta.scrollTop};
-      jumpTo(0,0,true);
-    }
+    if(!isAtTop())jumpBack={pos:ta.selectionStart,top:ta.scrollTop};
+    jumpTo(0,0,true);
     syncJumpBtn();
   });
-  jumpBtn.className='jump';
+  const backBtn=btn('回上次',()=>{
+    if(!jumpBack)return;
+    userInteracted=true;
+    const b=jumpBack;jumpBack=null;
+    jumpTo(b.pos,b.top,true);
+    syncJumpBtn();
+  });
   const endBtn=btn('末尾',()=>{
     userInteracted=true;
+    if(!isAtEnd())jumpBack={pos:ta.selectionStart,top:ta.scrollTop};
     jumpTo(ta.value.length,null,true);
     syncJumpBtn();
   });
   const syncJumpBtn=()=>{
-    jumpBtn.textContent=(isAtTop()&&jumpBack)?'回上次':'开头';
+    backBtn.disabled=!jumpBack;
+    backBtn.classList.toggle('off',!jumpBack);
   };
 
-  const markInteracted=()=>{userInteracted=true};
   ta.addEventListener('pointerdown',markInteracted);
   ta.addEventListener('touchstart',markInteracted,{passive:true});
   ta.addEventListener('wheel',markInteracted,{passive:true});
   ta.addEventListener('click',()=>{userInteracted=true;userTapped=true;syncJumpBtn()});
   ta.addEventListener('keydown',()=>{userInteracted=true;userTapped=true;setTimeout(syncJumpBtn,0)});
-  ta.addEventListener('input',()=>{userInteracted=true;hasEdited=true;syncJumpBtn()});
+  ta.addEventListener('input',()=>{userInteracted=true;hasEdited=true;syncJumpBtn();syncEdSb()});
   ta.addEventListener('scroll',syncJumpBtn,{passive:true});
 
   const save=()=>{
@@ -565,7 +663,7 @@ function openEditor(n){
   const sp=document.createElement('span');sp.className='sp';
   const togBtn=document.createElement('button');
   makeStampTog(togBtn,true,v=>{autoStamp=v});
-  const stripBtn=btn('去时间',()=>{hasEdited=true;stripCursorStamps(ta);syncJumpBtn()});
+  const stripBtn=btn('去时间',()=>{hasEdited=true;stripCursorStamps(ta);syncJumpBtn();syncEdSb()});
   const cancel=btn('取消',()=>{
     if(ta.value!==base&&!confirm('放弃修改？'))return;
     if((n.text||'')!==base){n.text=base;touch(n)}   // 若之前已存过草稿，恢复原文
@@ -576,7 +674,7 @@ function openEditor(n){
   editorOpen={save,close};
   history.pushState({ed:1},'');           // 让手机返回键先退出编辑页，而不是退出网页
   document.addEventListener('visibilitychange',onHide);
-  bar.append(cancel,togBtn,stripBtn,jumpBtn,endBtn,sp,ok);o.append(bar,ta);document.body.append(o);
+  bar.append(cancel,togBtn,stripBtn,jumpBtn,backBtn,endBtn,sp,ok);o.append(bar,tw);document.body.append(o);
   document.body.style.overflow='hidden';fit();
   if(vv){vv.addEventListener('resize',fit);vv.addEventListener('scroll',fit)}
   window.addEventListener('resize',fit);
@@ -586,6 +684,7 @@ function openEditor(n){
     jumpTo(initPos,initTop,focusIfMissing&&document.activeElement!==ta);
     syncJumpBtn();
   };
+  syncEdSb();
   jumpTo(initPos,initTop,true);
   syncJumpBtn();
   setTimeout(()=>ensure(true),60);
@@ -693,61 +792,7 @@ function render(){
       const sb=document.createElement('div');sb.className='sb hide';
       const sbt=document.createElement('div');sbt.className='sb-t';
       sb.append(sbt);tw.append(t,sb);c.append(tw);
-      const syncSb=()=>{
-        if(t.classList.contains('clamp')){
-          t.classList.remove('has-sb');
-          sb.classList.add('hide');
-          return;
-        }
-        const sh=t.scrollHeight,ch=t.clientHeight;
-        if(sh<=ch+2){
-          t.classList.remove('has-sb');
-          sb.classList.add('hide');
-          return;
-        }
-        t.classList.add('has-sb');
-        sb.classList.remove('hide');
-        const sh2=t.scrollHeight,ch2=t.clientHeight;
-        const maxS=Math.max(1,sh2-ch2);
-        const trackH=sb.clientHeight||ch2;
-        const thumbH=Math.max(28,Math.round(trackH*(ch2/sh2)));
-        const maxT=Math.max(1,trackH-thumbH);
-        const top=Math.min(maxT,Math.max(0,Math.round((t.scrollTop/maxS)*maxT)));
-        sbt.style.height=thumbH+'px';
-        sbt.style.transform='translateY('+top+'px)';
-      };
-      t.addEventListener('scroll',syncSb,{passive:true});
-      if(window.ResizeObserver)new ResizeObserver(syncSb).observe(t);
-      sb.addEventListener('pointerdown',e=>{
-        if(e.button>0)return;
-        e.preventDefault();e.stopPropagation();
-        const rect=sb.getBoundingClientRect();
-        const tr=sbt.getBoundingClientRect();
-        const thumbH=tr.height||28;
-        const maxT=Math.max(1,rect.height-thumbH);
-        const maxS=Math.max(0,t.scrollHeight-t.clientHeight);
-        const off=(e.clientY>=tr.top&&e.clientY<=tr.bottom)?(e.clientY-tr.top):(thumbH/2);
-        const setByY=cy=>{
-          const pos=Math.min(maxT,Math.max(0,cy-rect.top-off));
-          t.scrollTop=(pos/maxT)*maxS;
-          syncSb();
-        };
-        if(e.clientY<tr.top||e.clientY>tr.bottom)setByY(e.clientY);
-        sb.classList.add('drag');
-        const pid=e.pointerId;
-        const onMove=ev=>{if(ev.pointerId===pid){ev.preventDefault();setByY(ev.clientY)}};
-        const onEnd=ev=>{
-          if(ev.pointerId!==pid)return;
-          sb.classList.remove('drag');
-          removeEventListener('pointermove',onMove);
-          removeEventListener('pointerup',onEnd);
-          removeEventListener('pointercancel',onEnd);
-        };
-        addEventListener('pointermove',onMove,{passive:false});
-        addEventListener('pointerup',onEnd);
-        addEventListener('pointercancel',onEnd);
-      });
-      sb.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
+      const syncSb=bindSb(t,sb,sbt,null,()=>!t.classList.contains('clamp'));
 
       if(n.files?.length){
         const g=document.createElement('div');g.className='imgs';
