@@ -53,7 +53,7 @@ select.cat-sel.has-cat{border-color:var(--acc);color:var(--acc)}
 .txt-wrap{position:relative}
 .txt{white-space:pre-wrap;word-break:break-word}
 .txt a{color:var(--acc)}
-.txt.clamp{max-height:9.6em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}
+.txt.clamp{max-height:4.8em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}
 #list .txt:not(.clamp){max-height:55vh;overflow-y:auto;scrollbar-width:none;-ms-overflow-style:none}
 #list .txt:not(.clamp)::-webkit-scrollbar{display:none}
 #list .txt.has-sb{padding-right:16px}
@@ -153,6 +153,25 @@ const DEFAULT_CATS=['看书记录','网络复制','生活记录','备份文件',
 const CAT_META_ID='__cats__';
 const isNote=n=>n&&n.id!==CAT_META_ID;
 let curCat='__none__'; // 主页面默认显示未分类
+
+/* ---------- 手机返回键统一处理（所有弹层按返回只退回主界面） ---------- */
+const modalStack=[];
+addEventListener('popstate',()=>{
+  const top=modalStack.pop();
+  if(top)top.onBack();
+});
+function bindBack(onBackFn){
+  const entry={onBack:onBackFn};
+  modalStack.push(entry);
+  history.pushState({m:modalStack.length},'');
+  return()=>{
+    const i=modalStack.indexOf(entry);
+    if(i>=0){
+      modalStack.splice(i,1);
+      if(history.state&&history.state.m)history.back();
+    }
+  };
+}
 
 /* ---------- IndexedDB 本地缓存（不占 5MB localStorage） ---------- */
 const IDB_NAME='gh-notes-db',IDB_STORE='kv';
@@ -321,9 +340,12 @@ function fillCatSel(sel,val,allowNew){
 }
 function openCatManager(){
   const o=document.createElement('div');o.className='ed sub';
+  let closed=false;
+  const close=byBack=>{if(closed)return;closed=true;o.remove();if(!byBack)unbindBack()};
+  const unbindBack=bindBack(()=>close(true));
   const bar=document.createElement('div');bar.className='bar';
   const title=document.createElement('b');title.textContent='管理分类';
-  const closeBtn=btn('关闭',()=>o.remove());
+  const closeBtn=btn('关闭',()=>close(false));
   const addBtn=btn('+ 新建',()=>{if(askNewCat())draw()});
   addBtn.className='pri';
   const sc=document.createElement('div');sc.className='scroll';
@@ -470,10 +492,13 @@ async function savePic(f){
 }
 function openBox(u,f){
   const o=document.createElement('div');o.className='lb';
+  let closed=false;
+  const close=byBack=>{if(closed)return;closed=true;o.remove();if(!byBack)unbindBack()};
+  const unbindBack=bindBack(()=>close(true));
   const im=document.createElement('img');im.src=u;
   const tip=document.createElement('div');tip.textContent='长按图片也可保存 · 点空白处关闭';
   const b=btn('💾 保存到手机',e=>{e.stopPropagation();savePic(f)});
-  o.append(im,b,tip);o.onclick=()=>o.remove();document.body.append(o);
+  o.append(im,b,tip);o.onclick=()=>close(false);document.body.append(o);
 }
 try{history.scrollRestoration='manual'}catch(e){}
 
@@ -688,9 +713,12 @@ function bindSb(el,sb,sbt,onInteract,canShow){
 /* ---------- 回收站（恢复误删笔记 + 一键清空） ---------- */
 function openTrash(){
   const o=document.createElement('div');o.className='ed sub';
+  let closed=false;
+  const close=byBack=>{if(closed)return;closed=true;o.remove();if(!byBack)unbindBack()};
+  const unbindBack=bindBack(()=>close(true));
   const bar=document.createElement('div');bar.className='bar';
   const title=document.createElement('b');title.textContent='回收站';
-  const closeBtn=btn('关闭',()=>o.remove());
+  const closeBtn=btn('关闭',()=>close(false));
   const emptyBtn=btn('一键清空',()=>{
     const list=Object.values(notes).filter(n=>isNote(n)&&n.deleted&&!n.purged);
     if(!list.length)return;
@@ -751,7 +779,6 @@ function measureCaretTop(ta,pos){
 }
 
 let editorOpen=null;
-addEventListener('popstate',()=>{if(editorOpen){editorOpen.save();editorOpen.close(true)}}); // 返回键 = 自动保存并退出
 function openEditor(n){
   const o=document.createElement('div');o.className='ed';
   const tw=document.createElement('div');tw.className='ta-wrap';
@@ -870,7 +897,7 @@ function openEditor(n){
     window.removeEventListener('resize',fit);
     document.removeEventListener('visibilitychange',onHide);
     document.body.style.overflow=oldOverflow;o.remove();
-    if(!byBack&&history.state&&history.state.ed)history.back();
+    if(!byBack)unbindBack();
     if(movedToTop){
       setTimeout(()=>{
         const card=[...document.querySelectorAll('#list .note')].find(el=>el.dataset.id===n.id);
@@ -895,7 +922,7 @@ function openEditor(n){
   const ok=btn('保存',()=>{save();close()});
   ok.className='pri';
   editorOpen={save,close};
-  history.pushState({ed:1},'');           // 让手机返回键先退出编辑页，而不是退出网页
+  const unbindBack=bindBack(()=>{save();close(true)}); // 手机返回键 = 自动保存并退出
   document.addEventListener('visibilitychange',onHide);
   bar.append(cancel,togBtn,stripBtn,jumpBtn,backBtn,endBtn,sp,ok);o.append(bar,tw);document.body.append(o);
   document.body.style.overflow='hidden';fit();
@@ -1111,7 +1138,7 @@ function mountCard(box,n,beforeEl){
     btn('编辑',()=>openEditor(n)),
     btn('删除',()=>{if(confirm('删除这条？')){n.deleted=true;touch(n);showToast('已移入回收站','撤销',()=>{n.deleted=false;touch(n)})}}));
   c.append(m);box.insertBefore(c,beforeEl||null);
-  // 折叠：内容超出 6 行才出现展开/收起按钮
+  // 折叠：内容超出 3 行才出现展开/收起按钮
   if(t.scrollHeight>t.clientHeight+2){
     const open=openSet.has(n.id);
     if(open){t.classList.remove('clamp');syncSb()}
