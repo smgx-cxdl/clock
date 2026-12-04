@@ -42,8 +42,12 @@ input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--li
 .cats{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
 .cats button{padding:3px 9px;font-size:12px;border-radius:99px;color:var(--mute)}
 .cats button.on{background:var(--acc);border-color:var(--acc);color:var(--bg)}
-select.cat-sel{font:inherit;font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--mute);border-radius:8px;padding:2px 6px;max-width:110px;outline:0;cursor:pointer}
+select.cat-sel{font:inherit;font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--mute);border-radius:8px;padding:2px 4px;max-width:105px;outline:0;cursor:pointer}
 select.cat-sel.has-cat{border-color:var(--acc);color:var(--acc)}
+.meta .cat-sel{margin-left:8px}
+.cat-row{display:flex;align-items:center;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px}
+.cat-row .cat-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cat-row button{padding:3px 9px;font-size:12px}
 .note{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
 .note.pin{border-color:var(--acc)}
 .txt-wrap{position:relative}
@@ -146,7 +150,9 @@ let customCats=[];
 let pending=[];
 let editing=null;
 const DEFAULT_CATS=['看书记录','网络复制','生活记录','备份文件','网址'];
-let curCat='__all__';
+const CAT_META_ID='__cats__';
+const isNote=n=>n&&n.id!==CAT_META_ID;
+let curCat='__none__'; // 主页面默认显示未分类
 
 /* ---------- IndexedDB 本地缓存（不占 5MB localStorage） ---------- */
 const IDB_NAME='gh-notes-db',IDB_STORE='kv';
@@ -237,40 +243,113 @@ const saveEditPos=(id,info)=>{
   if(!useIDB){try{localStorage.setItem('gh.editPos',JSON.stringify(editPosMap))}catch(e){}return}
   saveQueue=saveQueue.then(()=>idbSet('editPos',editPosMap)).catch(()=>{});
 };
-const saveCustomCats=()=>{
-  if(!useIDB)return;
-  saveQueue=saveQueue.then(()=>idbSet('cats',customCats)).catch(()=>{});
-};
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 const status=t=>$('#stat').textContent=t;
 
-/* ---------- 分类工具 ---------- */
-function allCats(){
-  const set=new Set(DEFAULT_CATS);
-  for(const c of customCats)if(c)set.add(c);
-  for(const n of Object.values(notes))if(!n.deleted&&n.cat)set.add(n.cat);
-  return[...set];
+/* ---------- 分类工具（支持增删改、调序并同步到 GitHub） ---------- */
+function getCatList(){
+  const rec=notes[CAT_META_ID];
+  const base=Array.isArray(rec?.list)?[...rec.list]:[...DEFAULT_CATS,...customCats];
+  const seen=new Set(base);
+  for(const n of Object.values(notes)){
+    if(isNote(n)&&!n.deleted&&n.cat&&!seen.has(n.cat)){seen.add(n.cat);base.push(n.cat)}
+  }
+  return base;
+}
+function saveCatList(list){
+  customCats=[];
+  notes[CAT_META_ID]={id:CAT_META_ID,deleted:true,purged:true,list:[...list],updated:Date.now()};
+  persist();render();syncNow();
 }
 function askNewCat(){
   const name=(prompt('输入新分类名称：')||'').trim().slice(0,20);
   if(!name||name==='全部'||name==='未分类')return'';
-  if(!DEFAULT_CATS.includes(name)&&!customCats.includes(name)){
-    customCats.push(name);
-    saveCustomCats();
+  const list=getCatList();
+  if(!list.includes(name)){
+    list.push(name);
+    saveCatList(list);
   }
   return name;
+}
+function moveCat(idx,dir){
+  const list=getCatList();
+  const to=idx+dir;
+  if(to<0||to>=list.length)return;
+  [list[idx],list[to]]=[list[to],list[idx]];
+  saveCatList(list);
+}
+function renameCat(oldName){
+  const newName=(prompt('修改分类名称：',oldName)||'').trim().slice(0,20);
+  if(!newName||newName===oldName||newName==='全部'||newName==='未分类')return;
+  const list=getCatList();
+  const exist=list.includes(newName);
+  if(exist&&!confirm('分类「'+newName+'」已存在，是否把「'+oldName+'」合并进去？'))return;
+  const now=Date.now();
+  for(const n of Object.values(notes)){
+    if(isNote(n)&&n.cat===oldName){n.cat=newName;n.updated=now}
+  }
+  const next=exist?list.filter(c=>c!==oldName):list.map(c=>c===oldName?newName:c);
+  if(curCat===oldName)curCat=newName;
+  if(lastInpCat===oldName)lastInpCat=newName;
+  saveCatList(next);
+}
+function deleteCat(catName,cnt){
+  const msg=cnt
+    ?'分类「'+catName+'」里有 '+cnt+' 条笔记，删除分类后这些笔记会移到“未分类”（不会删除内容），确定？'
+    :'确定删除分类「'+catName+'」？';
+  if(!confirm(msg))return;
+  const now=Date.now();
+  for(const n of Object.values(notes)){
+    if(isNote(n)&&n.cat===catName){n.cat='';n.updated=now}
+  }
+  const next=getCatList().filter(c=>c!==catName);
+  if(curCat===catName)curCat='__none__';
+  if(lastInpCat===catName)lastInpCat=defaultDraftCat();
+  saveCatList(next);
 }
 function fillCatSel(sel,val,allowNew){
   sel.innerHTML='';
   const o0=document.createElement('option');o0.value='';o0.textContent='未分类';sel.append(o0);
-  for(const c of allCats()){
+  for(const c of getCatList()){
     const o=document.createElement('option');o.value=c;o.textContent=c;sel.append(o);
   }
   if(allowNew){
-    const oNew=document.createElement('option');oNew.value='__new__';oNew.textContent='+ 新建分类…';sel.append(oNew);
+    const oNew=document.createElement('option');oNew.value='__new__';oNew.textContent='+ 新建';sel.append(oNew);
   }
   sel.value=val||'';
   sel.classList.toggle('has-cat',!!sel.value);
+}
+function openCatManager(){
+  const o=document.createElement('div');o.className='ed sub';
+  const bar=document.createElement('div');bar.className='bar';
+  const title=document.createElement('b');title.textContent='管理分类';
+  const closeBtn=btn('关闭',()=>o.remove());
+  const addBtn=btn('+ 新建',()=>{if(askNewCat())draw()});
+  addBtn.className='pri';
+  const sc=document.createElement('div');sc.className='scroll';
+  const draw=()=>{
+    sc.innerHTML='';
+    const cats=getCatList();
+    if(!cats.length){sc.innerHTML='<div class="empty">还没有分类，点右上角新建</div>';return}
+    const counts=new Map();
+    for(const n of Object.values(notes))if(isNote(n)&&!n.deleted&&n.cat)counts.set(n.cat,(counts.get(n.cat)||0)+1);
+    cats.forEach((c,i)=>{
+      const row=document.createElement('div');row.className='cat-row';
+      const nm=document.createElement('span');nm.className='cat-name';
+      const cnt=counts.get(c)||0;
+      nm.textContent=c+(cnt?' ('+cnt+')':'');
+      const up=btn('↑',()=>{moveCat(i,-1);draw()});
+      up.disabled=i===0;
+      const dn=btn('↓',()=>{moveCat(i,1);draw()});
+      dn.disabled=i===cats.length-1;
+      const ren=btn('改名',()=>{renameCat(c);draw()});
+      const del=btn('删除',()=>{deleteCat(c,cnt);draw()});
+      row.append(nm,up,dn,ren,del);
+      sc.append(row);
+    });
+  };
+  bar.append(closeBtn,title,addBtn);o.append(bar,sc);document.body.append(o);
+  draw();
 }
 
 /* ---------- base64 ---------- */
@@ -613,7 +692,7 @@ function openTrash(){
   const title=document.createElement('b');title.textContent='回收站';
   const closeBtn=btn('关闭',()=>o.remove());
   const emptyBtn=btn('一键清空',()=>{
-    const list=Object.values(notes).filter(n=>n.deleted&&!n.purged);
+    const list=Object.values(notes).filter(n=>isNote(n)&&n.deleted&&!n.purged);
     if(!list.length)return;
     if(!confirm('确定彻底清空回收站里的 '+list.length+' 条笔记？清空后无法恢复！'))return;
     const now=Date.now();
@@ -623,7 +702,7 @@ function openTrash(){
   const sc=document.createElement('div');sc.className='scroll';
   const draw=()=>{
     sc.innerHTML='';
-    const list=Object.values(notes).filter(n=>n.deleted&&!n.purged).sort((a,b)=>(b.updated||0)-(a.updated||0));
+    const list=Object.values(notes).filter(n=>isNote(n)&&n.deleted&&!n.purged).sort((a,b)=>(b.updated||0)-(a.updated||0));
     title.textContent=list.length?'回收站 ('+list.length+')':'回收站';
     emptyBtn.classList.toggle('hide',!list.length);
     if(!list.length){sc.innerHTML='<div class="empty">回收站是空的</div>';return}
@@ -936,13 +1015,13 @@ function renderCats(){
   const counts=new Map();
   let total=0,noneCount=0;
   for(const n of Object.values(notes)){
-    if(n.deleted)continue;
+    if(!isNote(n)||n.deleted)continue;
     total++;
     if(n.cat)counts.set(n.cat,(counts.get(n.cat)||0)+1);
     else noneCount++;
   }
-  const cats=allCats();
-  if(curCat!=='__all__'&&curCat!=='__none__'&&!cats.includes(curCat))curCat='__all__';
+  const cats=getCatList();
+  if(curCat!=='__all__'&&curCat!=='__none__'&&!cats.includes(curCat))curCat='__none__';
 
   const bar=$('#cats');bar.innerHTML='';
   const addPill=(id,label)=>{
@@ -956,12 +1035,12 @@ function renderCats(){
     if(curCat===id)b.className='on';
     bar.append(b);
   };
+  addPill('__none__','未分类 '+noneCount);
   addPill('__all__','全部 '+total);
   for(const c of cats){
     const n=counts.get(c)||0;
     addPill(c,n?(c+' '+n):c);
   }
-  if(noneCount>0||curCat==='__none__')addPill('__none__','未分类 '+noneCount);
   const addBtn=btn('+',()=>{
     const name=askNewCat();
     if(!name)return;
@@ -970,7 +1049,9 @@ function renderCats(){
     render();
   });
   addBtn.title='新建分类';
-  bar.append(addBtn);
+  const mgrBtn=btn('管理',openCatManager);
+  mgrBtn.title='修改、删除、排序分类';
+  bar.append(addBtn,mgrBtn);
 
   fillCatSel(inpCat,lastInpCat,true);
 }
@@ -1015,6 +1096,7 @@ function mountCard(box,n,beforeEl){
     if((n.cat||'')===v)return;
     n.cat=v;
     touch(n);
+    if(curCat!=='__all__')showToast('已移入「'+(v||'未分类')+'」',null,null,2000);
   };
   const sp=document.createElement('span');sp.style.flex='1';
   m.append(tm,catSel,sp,
@@ -1081,14 +1163,14 @@ function render(){
   renderCats();
   const q=$('#q').value.trim().toLowerCase();
   curList=Object.values(notes).filter(n=>{
-    if(n.deleted)return false;
+    if(!isNote(n)||n.deleted)return false;
     if(curCat==='__none__'&&n.cat)return false;
     if(curCat!=='__all__'&&curCat!=='__none__'&&n.cat!==curCat)return false;
     return !q||(n.text||'').toLowerCase().includes(q);
   }).sort((a,b)=>((b.pinned?1:0)-(a.pinned?1:0))||((b.updated||b.created||0)-(a.updated||a.created||0)));
   const box=$('#list');box.innerHTML='';
   if(!curList.length){
-    box.innerHTML='<div class="empty">'+(q?'没有找到':(curCat==='__all__'?'还没有记录':'该分类下还没有记录'))+'</div>';
+    box.innerHTML='<div class="empty">'+(q?'没有找到':(curCat==='__all__'?'还没有记录':(curCat==='__none__'?'未分类里还没有记录':'该分类下还没有记录')))+'</div>';
   }else{
     for(const n of curList.slice(0,shownCount))mountCard(box,n,null);
     syncMore();
@@ -1103,7 +1185,7 @@ function showSetup(on){
   if(on){
     $('#c_owner').value=cfg?.owner||'';$('#c_repo').value=cfg?.repo||'';
     $('#c_token').value=cfg?.token||'';$('#c_branch').value=cfg?.branch||'main';
-    const act=Object.values(notes).filter(n=>!n.deleted).length;
+    const act=Object.values(notes).filter(n=>isNote(n)&&!n.deleted).length;
     const kb=(new Blob([JSON.stringify(notes)]).size/1024).toFixed(1);
     $('#c_info').textContent=(useIDB?'本机缓存：IndexedDB（不占 5MB localStorage）':'本机缓存：localStorage')+' · 共 '+act+' 条笔记（约 '+kb+' KB）';
   }else syncInpExp();
@@ -1114,7 +1196,7 @@ $('#c_clear').onclick=async()=>{
   if(confirm('清除本机保存的设置和笔记缓存？（仓库里的笔记不受影响）')){
     localStorage.removeItem('gh.cfg');localStorage.removeItem('gh.notes');localStorage.removeItem('gh.editPos');
     if(useIDB){saveQueue=saveQueue.then(()=>idbClear()).catch(()=>{});await saveQueue}
-    cfg=null;notes={};editPosMap={};customCats=[];curCat='__all__';lastInpCat='';shownCount=PAGE_SIZE;render();showSetup(true);
+    cfg=null;notes={};editPosMap={};customCats=[];curCat='__none__';lastInpCat='';shownCount=PAGE_SIZE;render();showSetup(true);
   }
 };
 $('#c_save').onclick=async()=>{
