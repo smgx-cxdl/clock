@@ -40,10 +40,16 @@ input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--li
 .sw .x{position:absolute;right:4px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:var(--mute);font-size:18px;line-height:1;padding:8px 12px}
 .note{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
 .note.pin{border-color:var(--acc)}
+.txt-wrap{position:relative}
 .txt{white-space:pre-wrap;word-break:break-word}
 .txt a{color:var(--acc)}
 .txt.clamp{max-height:9.6em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}
-#list .txt:not(.clamp){max-height:55vh;overflow-y:auto;scrollbar-width:thin}
+#list .txt:not(.clamp){max-height:55vh;overflow-y:auto;scrollbar-width:none;-ms-overflow-style:none}
+#list .txt:not(.clamp)::-webkit-scrollbar{display:none}
+#list .txt.has-sb{padding-right:16px}
+.sb{position:absolute;top:0;right:0;bottom:0;width:24px;touch-action:none;cursor:pointer;z-index:1;user-select:none;-webkit-user-select:none}
+.sb-t{position:absolute;top:0;right:2px;width:4px;min-height:28px;border-radius:99px;background:var(--mute);opacity:.55;transition:width .12s,opacity .12s,background .12s}
+.sb.drag .sb-t,.sb:hover .sb-t{width:6px;opacity:.9;background:var(--acc)}
 .imgs{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .imgs img{max-width:100%;max-height:260px;border-radius:8px;border:1px solid var(--line);min-height:40px;min-width:40px;background:var(--bg)}
 .meta{display:flex;flex-wrap:wrap;gap:4px 6px;align-items:center;margin-top:8px;font-size:12px;color:var(--mute)}
@@ -57,6 +63,8 @@ input.search{width:100%;margin:12px 0;padding:9px 12px;border:1px solid var(--li
 .ed.sub{z-index:11}
 .ed .bar{display:flex;align-items:center;gap:4px;flex-wrap:wrap;max-width:720px;width:100%;margin:0 auto 8px}
 .ed .bar button{padding:5px 8px;font-size:13px;white-space:nowrap}
+.ed .bar button.jump{width:4.4em;padding-left:0;padding-right:0;text-align:center}
+@media(max-width:380px){.ed .bar{gap:3px}.ed .bar button{padding:5px 6px}.ed .bar button.jump{width:4.2em}}
 .ed .bar b{flex:1;font-size:16px}
 .ed textarea{flex:1;width:100%;max-width:720px;margin:0 auto;min-height:0;resize:none;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:16px;line-height:1.6}
 .ed .scroll{flex:1;width:100%;max-width:720px;margin:0 auto;overflow-y:auto}
@@ -500,7 +508,8 @@ function openEditor(n){
     }
     syncJumpBtn();
   });
-  const endBtn=btn('结尾',()=>{
+  jumpBtn.className='jump';
+  const endBtn=btn('末尾',()=>{
     userInteracted=true;
     jumpTo(ta.value.length,null,true);
     syncJumpBtn();
@@ -679,7 +688,67 @@ function render(){
           Object.assign(btn('保存',()=>{editing=null;n.text=ta.value;touch(n)}),{className:'pri'}));
         c.append(ta,row);box.append(c);setTimeout(()=>ta.focus(),0);continue;
       }
-      const t=document.createElement('div');t.className='txt clamp';linkify(t,n.text||'');c.append(t);
+      const tw=document.createElement('div');tw.className='txt-wrap';
+      const t=document.createElement('div');t.className='txt clamp';linkify(t,n.text||'');
+      const sb=document.createElement('div');sb.className='sb hide';
+      const sbt=document.createElement('div');sbt.className='sb-t';
+      sb.append(sbt);tw.append(t,sb);c.append(tw);
+      const syncSb=()=>{
+        if(t.classList.contains('clamp')){
+          t.classList.remove('has-sb');
+          sb.classList.add('hide');
+          return;
+        }
+        const sh=t.scrollHeight,ch=t.clientHeight;
+        if(sh<=ch+2){
+          t.classList.remove('has-sb');
+          sb.classList.add('hide');
+          return;
+        }
+        t.classList.add('has-sb');
+        sb.classList.remove('hide');
+        const sh2=t.scrollHeight,ch2=t.clientHeight;
+        const maxS=Math.max(1,sh2-ch2);
+        const trackH=sb.clientHeight||ch2;
+        const thumbH=Math.max(28,Math.round(trackH*(ch2/sh2)));
+        const maxT=Math.max(1,trackH-thumbH);
+        const top=Math.min(maxT,Math.max(0,Math.round((t.scrollTop/maxS)*maxT)));
+        sbt.style.height=thumbH+'px';
+        sbt.style.transform='translateY('+top+'px)';
+      };
+      t.addEventListener('scroll',syncSb,{passive:true});
+      if(window.ResizeObserver)new ResizeObserver(syncSb).observe(t);
+      sb.addEventListener('pointerdown',e=>{
+        if(e.button>0)return;
+        e.preventDefault();e.stopPropagation();
+        const rect=sb.getBoundingClientRect();
+        const tr=sbt.getBoundingClientRect();
+        const thumbH=tr.height||28;
+        const maxT=Math.max(1,rect.height-thumbH);
+        const maxS=Math.max(0,t.scrollHeight-t.clientHeight);
+        const off=(e.clientY>=tr.top&&e.clientY<=tr.bottom)?(e.clientY-tr.top):(thumbH/2);
+        const setByY=cy=>{
+          const pos=Math.min(maxT,Math.max(0,cy-rect.top-off));
+          t.scrollTop=(pos/maxT)*maxS;
+          syncSb();
+        };
+        if(e.clientY<tr.top||e.clientY>tr.bottom)setByY(e.clientY);
+        sb.classList.add('drag');
+        const pid=e.pointerId;
+        const onMove=ev=>{if(ev.pointerId===pid){ev.preventDefault();setByY(ev.clientY)}};
+        const onEnd=ev=>{
+          if(ev.pointerId!==pid)return;
+          sb.classList.remove('drag');
+          removeEventListener('pointermove',onMove);
+          removeEventListener('pointerup',onEnd);
+          removeEventListener('pointercancel',onEnd);
+        };
+        addEventListener('pointermove',onMove,{passive:false});
+        addEventListener('pointerup',onEnd);
+        addEventListener('pointercancel',onEnd);
+      });
+      sb.addEventListener('touchstart',e=>e.preventDefault(),{passive:false});
+
       if(n.files?.length){
         const g=document.createElement('div');g.className='imgs';
         for(const f of n.files){
@@ -707,12 +776,14 @@ function render(){
       c.append(m);box.append(c);
       // 折叠：内容超出 6 行才出现展开/收起按钮
       if(t.scrollHeight>t.clientHeight+2){
-        const open=openSet.has(n.id);if(open)t.classList.remove('clamp');
+        const open=openSet.has(n.id);
+        if(open){t.classList.remove('clamp');syncSb()}
         const tg=btn(open?'收起':'展开',()=>{
           const o=t.classList.toggle('clamp');
           if(o)t.scrollTop=0;
           o?openSet.delete(n.id):openSet.add(n.id);
           tg.textContent=o?'展开':'收起';
+          syncSb();
         });
         m.insertBefore(tg,sp.nextSibling);
       }else t.classList.remove('clamp');
