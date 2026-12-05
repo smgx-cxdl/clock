@@ -17,7 +17,9 @@ header h1{font-size:18px;margin:0 auto 0 0;white-space:nowrap}
 #stat{flex:none;white-space:nowrap;font-size:12px;color:var(--mute);margin:2px 0 2px 6px}
 #stat:empty{display:none}
 header button{padding:5px 8px;font-size:13px;margin-top:2px;margin-bottom:2px}
-#refresh{margin-left:10px}
+#refresh{margin-left:10px;position:relative}
+#refresh.dirty{filter:none;border-color:#e0483e;color:var(--ink)}
+#refresh.dirty::after{content:"";position:absolute;top:-3px;right:-3px;width:9px;height:9px;border-radius:50%;background:#e0483e;border:1.5px solid var(--bg)}
 #trash_btn{margin-left:6px}
 #gear{margin-left:6px}
 .box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px}
@@ -98,7 +100,7 @@ select.cat-sel.has-cat{border-color:var(--acc);color:var(--acc)}
   <header>
     <h1><span class="ico">📒</span> 記事本</h1>
     <span id="stat"></span>
-    <button id="refresh">重新整理</button>
+    <button id="refresh" title="点击与 GitHub 同步">同步</button>
     <button id="trash_btn">回收箱</button>
     <button id="gear">設置</button>
   </header>
@@ -173,6 +175,37 @@ function bindBack(onBackFn){
   };
 }
 
+/* ---------- 未同步状态 + 残留 hist 清理 ---------- */
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+const status=t=>$('#stat').textContent=t;
+let dirty=localStorage.getItem('gh.dirty')==='1',dirtySeq=0;
+function setDirty(v){
+  dirty=!!v;
+  if(dirty)dirtySeq++;
+  try{dirty?localStorage.setItem('gh.dirty','1'):localStorage.removeItem('gh.dirty')}catch(e){}
+  const b=$('#refresh');
+  if(b){
+    b.classList.toggle('dirty',dirty);
+    b.title=dirty?'有未同步的本地修改，点击同步到 GitHub':'点击与 GitHub 同步';
+  }
+  const st=$('#stat').textContent;
+  if(dirty&&(!st||st.startsWith('已同步')))status('未同步');
+  else if(!dirty&&st==='未同步')status('');
+}
+if(dirty)setDirty(true);
+
+function stripAllHist(obj,bump){
+  let nCleaned=0;
+  for(const n of Object.values(obj)){
+    if(n&&typeof n==='object'&&'hist' in n){
+      delete n.hist;
+      if(bump)n.updated=(n.updated||n.created||0)+1; // +1ms 不改变原有排序，同时能在合并时覆盖远端旧版
+      nCleaned++;
+    }
+  }
+  return nCleaned;
+}
+
 /* ---------- IndexedDB 本地缓存（不占 5MB localStorage） ---------- */
 const IDB_NAME='gh-notes-db',IDB_STORE='kv';
 let idbPromise=null,useIDB=true,saveQueue=Promise.resolve();
@@ -241,6 +274,10 @@ async function initLocal(){
       await idbSet('editPos',editPosMap);
     }
     customCats=Array.isArray(idbCats)?idbCats:[];
+    if(stripAllHist(notes,true)>0){
+      setDirty(true);
+      await idbSet('notes',notes);
+    }
     // 迁移成功后再释放原本占用 5MB 配额的 localStorage 空间
     localStorage.removeItem('gh.notes');
     localStorage.removeItem('gh.editPos');
@@ -248,6 +285,10 @@ async function initLocal(){
     useIDB=false;
     notes=jget('gh.notes',{});
     editPosMap=jget('gh.editPos',{});
+    if(stripAllHist(notes,true)>0){
+      setDirty(true);
+      try{localStorage.setItem('gh.notes',JSON.stringify(notes))}catch(_){}
+    }
   }
 }
 
@@ -262,10 +303,8 @@ const saveEditPos=(id,info)=>{
   if(!useIDB){try{localStorage.setItem('gh.editPos',JSON.stringify(editPosMap))}catch(e){}return}
   saveQueue=saveQueue.then(()=>idbSet('editPos',editPosMap)).catch(()=>{});
 };
-const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
-const status=t=>$('#stat').textContent=t;
 
-/* ---------- 分类工具（支持增删改、调序并同步到 GitHub） ---------- */
+/* ---------- 分类工具（支持增删改、调序并存本地，手动点同步上传） ---------- */
 function getCatList(){
   const rec=notes[CAT_META_ID];
   const base=Array.isArray(rec?.list)?[...rec.list]:[...DEFAULT_CATS,...customCats];
@@ -278,7 +317,7 @@ function getCatList(){
 function saveCatList(list){
   customCats=[];
   notes[CAT_META_ID]={id:CAT_META_ID,deleted:true,purged:true,list:[...list],updated:Date.now()};
-  persist();render();syncNow();
+  setDirty(true);persist();render();
 }
 function askNewCat(){
   const name=(prompt('输入新分类名称：')||'').trim().slice(0,20);
@@ -422,30 +461,32 @@ function merge(remote,local){
   return out;
 }
 
-/* ---------- 同步（手动 + 每次修改后） ---------- */
-let busy=false,again=false;
+/* ---------- 手动同步（不点不触发；平时只存本地并点亮红点提醒） ---------- */
+let busy=false;
 async function syncNow(){
-  if(!cfg)return;
-  if(busy){again=true;return}
+  if(!cfg){alert('请先在“设置”里连接 GitHub');return}
+  if(busy)return;
   busy=true;status('同步中…');$('#stat').title='';
+  const syncEpoch=dirtySeq;
   try{
     for(let i=0;i<3;i++){
       const{notes:remote,sha}=await pull();
       const merged=merge(remote,notes);
-      const needPush=Object.values(merged).some(n=>!remote[n.id]||remote[n.id].updated<n.updated);
+      const cleaned=stripAllHist(merged,false);
+      const needPush=cleaned>0||Object.values(merged).some(n=>!remote[n.id]||remote[n.id].updated<n.updated);
       notes=merged;persist();render();
       if(!needPush)break;
       if(await put(merged,sha)==='ok')break;
     }
+    if(dirtySeq===syncEpoch)setDirty(false);
     const d=new Date(),p2=x=>String(x).padStart(2,'0');
     status('已同步 '+p2(d.getHours())+':'+p2(d.getMinutes()));
   }catch(e){status('⚠ 同步失败');$('#stat').title=(e.message||'网络错误')+'（已存本机）'}
   busy=false;
-  if(again){again=false;syncNow()}
 }
-function touch(n){n.updated=Date.now();notes[n.id]=n;persist();render();syncNow()}
+function saveLocal(n){n.updated=Date.now();notes[n.id]=n;setDirty(true);persist();render()}
+const touch=saveLocal;
 $('#refresh').onclick=syncNow;
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)syncNow()});
 
 /* ---------- 图片：压缩后存进仓库 img/ ---------- */
 const blobs=new Map(); // path -> objectURL
@@ -475,7 +516,7 @@ async function addImages(files){
       pending.push({file:path,name:f.name||'image'});
     }catch(e){alert('图片上传失败：'+(f.name||'图片'))}
   }
-  status('');renderThumbs();
+  status(dirty?'未同步':'');renderThumbs();
 }
 async function imgUrl(path){
   if(blobs.has(path))return blobs.get(path);
@@ -725,7 +766,7 @@ function openTrash(){
     if(!confirm('确定彻底清空回收站里的 '+list.length+' 条笔记？清空后无法恢复！'))return;
     const now=Date.now();
     for(const n of list)notes[n.id]={id:n.id,deleted:true,purged:true,updated:now};
-    persist();render();syncNow();draw();
+    setDirty(true);persist();render();draw();
   });
   const sc=document.createElement('div');sc.className='scroll';
   const draw=()=>{
@@ -745,7 +786,7 @@ function openTrash(){
       const purge=btn('彻底删除',()=>{
         if(confirm('彻底删除后将无法在回收站恢复，确定？')){
           notes[n.id]={id:n.id,deleted:true,purged:true,updated:Date.now()};
-          persist();render();syncNow();draw();
+          setDirty(true);persist();render();draw();
         }
       });
       m.append(tm,sp,purge,restore);c.append(t,m);sc.append(c);
@@ -789,8 +830,10 @@ function openEditor(n){
   const vv=window.visualViewport;
   const oldOverflow=document.body.style.overflow;
   const base=n.text||'';                  // 打开编辑时的原文，用它来判断哪些行是新加的
+  const baseUpdated=n.updated;
+  const wasDirty=dirty;
   const edSkip=watchMultiPaste(ta);
-  let autoStamp=true;
+  let autoStamp=true,hasDraft=false;
 
   // 初始位置：优先恢复上次编辑位置；无记录或上次在文末时跳到最底
   const saved=editPosMap[n.id];
@@ -876,7 +919,7 @@ function openEditor(n){
     const v=autoStamp?stampNew(base,ta.value,edSkip):ta.value;
     let changed=v!==(n.text||'');
     if('hist' in n){delete n.hist;changed=true} // 自动清理以前版本残留的 hist 占用
-    if(changed){n.text=v;touch(n)}
+    if(changed||hasDraft){hasDraft=false;n.text=v;touch(n)}
     if(changed||v!==base)movedToTop=true;
     if(v!==base||hasEdited||userTapped){
       const vLines=v.split('\n');
@@ -887,9 +930,9 @@ function openEditor(n){
     }
   };
   const draft=()=>{
-    if(ta.value!==(n.text||'')){n.text=ta.value;touch(n)}
+    if(ta.value!==(n.text||'')){hasDraft=true;n.text=ta.value;saveLocal(n)}
     if(hasEdited)saveEditPos(n.id,{pos:ta.selectionStart,top:ta.scrollTop,atEnd:ta.selectionStart>=ta.value.length});
-  }; // 切到别的 App：只存草稿，不加时间
+  }; // 切到别的 App：只存本机草稿，不加时间
   // 关闭编辑页；back=true 表示由手机返回键触发（历史记录已经退了一格）
   const close=(byBack)=>{
     if(!editorOpen)return;editorOpen=null;
@@ -908,7 +951,7 @@ function openEditor(n){
       },0);
     }
   };
-  const onHide=()=>{if(document.hidden)draft()}; // 切到别的 App 也自动保存
+  const onHide=()=>{if(document.hidden)draft()}; // 切到别的 App 自动存本机草稿
   const bar=document.createElement('div');bar.className='bar';
   const sp=document.createElement('span');sp.className='sp';
   const togBtn=document.createElement('button');
@@ -916,13 +959,17 @@ function openEditor(n){
   const stripBtn=btn('去时间',()=>{hasEdited=true;stripCursorStamps(ta);syncJumpBtn();syncEdSb()});
   const cancel=btn('取消',()=>{
     if(ta.value!==base&&!confirm('放弃修改？'))return;
-    if((n.text||'')!==base){n.text=base;touch(n)}   // 若之前已存过草稿，恢复原文
+    if(hasDraft||(n.text||'')!==base){   // 若之前已存过本地草稿，恢复原文和原状态
+      hasDraft=false;n.text=base;
+      if(baseUpdated!==undefined)n.updated=baseUpdated;
+      notes[n.id]=n;setDirty(wasDirty);persist();render();
+    }
     close();
   });
   const ok=btn('保存',()=>{save();close()});
   ok.className='pri';
   editorOpen={save,close};
-  const unbindBack=bindBack(()=>{save();close(true)}); // 手机返回键 = 自动保存并退出
+  const unbindBack=bindBack(()=>{save();close(true)}); // 手机返回键 = 自动存本机并退出
   document.addEventListener('visibilitychange',onHide);
   bar.append(cancel,togBtn,stripBtn,jumpBtn,backBtn,endBtn,sp,ok);o.append(bar,tw);document.body.append(o);
   document.body.style.overflow='hidden';fit();
@@ -1018,11 +1065,18 @@ $('#clr').onclick=()=>{
   inpOpen=false;syncInpExp();
 };
 const PAGE_SIZE=30;
-let curList=[],shownCount=PAGE_SIZE,moreEl=null,moreObs=null;
+let curList=[],shownCount=PAGE_SIZE,moreEl=null,moreObs=null,qTimer=null;
 const qBox=$('#q'),qX=$('#qx');
-qBox.oninput=()=>{qX.classList.toggle('hide',!qBox.value);shownCount=PAGE_SIZE;render()};
-qX.onclick=()=>{qBox.value='';qX.classList.add('hide');shownCount=PAGE_SIZE;render()};            // ✕ 一键清空搜索
-qBox.addEventListener('keydown',e=>{if(e.key==='Escape')qX.click()});
+qBox.oninput=()=>{
+  qX.classList.toggle('hide',!qBox.value);
+  clearTimeout(qTimer);
+  qTimer=setTimeout(()=>{shownCount=PAGE_SIZE;render()},200);
+};
+qX.onclick=()=>{clearTimeout(qTimer);qBox.value='';qX.classList.add('hide');shownCount=PAGE_SIZE;render()}; // ✕ 立即清空搜索
+qBox.addEventListener('keydown',e=>{
+  if(e.key==='Escape')qX.click();
+  else if(e.key==='Enter'){clearTimeout(qTimer);shownCount=PAGE_SIZE;render()}
+});
 
 /* ---------- 分类栏 + 渲染（分页每次 30 条） ---------- */
 const fmt=t=>{const d=new Date(t);return (d.getMonth()+1)+'月'+d.getDate()+'日 '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
@@ -1214,16 +1268,16 @@ function showSetup(on){
     $('#c_token').value=cfg?.token||'';$('#c_branch').value=cfg?.branch||'main';
     const act=Object.values(notes).filter(n=>isNote(n)&&!n.deleted).length;
     const kb=(new Blob([JSON.stringify(notes)]).size/1024).toFixed(1);
-    $('#c_info').textContent=(useIDB?'本机缓存：IndexedDB（不占 5MB localStorage）':'本机缓存：localStorage')+' · 共 '+act+' 条笔记（约 '+kb+' KB）';
+    $('#c_info').textContent=(useIDB?'本机缓存：IndexedDB（不占 5MB localStorage）':'本机缓存：localStorage')+' · 共 '+act+' 条笔记（约 '+kb+' KB）'+(dirty?' · 有未同步修改':'');
   }else syncInpExp();
 }
 $('#gear').onclick=()=>showSetup(true);
 $('#c_cancel').onclick=()=>showSetup(!cfg);
 $('#c_clear').onclick=async()=>{
   if(confirm('清除本机保存的设置和笔记缓存？（仓库里的笔记不受影响）')){
-    localStorage.removeItem('gh.cfg');localStorage.removeItem('gh.notes');localStorage.removeItem('gh.editPos');
+    localStorage.removeItem('gh.cfg');localStorage.removeItem('gh.notes');localStorage.removeItem('gh.editPos');localStorage.removeItem('gh.dirty');
     if(useIDB){saveQueue=saveQueue.then(()=>idbClear()).catch(()=>{});await saveQueue}
-    cfg=null;notes={};editPosMap={};customCats=[];curCat='__none__';lastInpCat='';shownCount=PAGE_SIZE;render();showSetup(true);
+    cfg=null;notes={};editPosMap={};customCats=[];curCat='__none__';lastInpCat='';shownCount=PAGE_SIZE;setDirty(false);status('');render();showSetup(true);
   }
 };
 $('#c_save').onclick=async()=>{
@@ -1240,7 +1294,6 @@ if(!cfg)showSetup(true);
   await initLocal();
   if(!$('#setup').classList.contains('hide'))showSetup(true);
   render();
-  if(cfg)syncNow();
 })();
 </script>
 <!-- 长笔记：收起按钮吸底 -->
