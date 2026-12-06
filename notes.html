@@ -55,6 +55,18 @@ select.cat-sel.has-cat{border-color:var(--acc);color:var(--acc)}
 .txt-wrap{position:relative}
 .txt{white-space:pre-wrap;word-break:break-word}
 .txt a{color:var(--acc)}
+.txt mark,.hit-snip mark{background:#ffe566;color:#111;border-radius:3px;padding:0 2px}
+.txt mark.cur{background:#ff9f1c;color:#111;outline:1.5px solid #e0483e}
+@media(prefers-color-scheme:dark){
+  .txt mark,.hit-snip mark{background:#665200;color:#fff3b0}
+  .txt mark.cur{background:#b86b00;color:#fff;outline:1.5px solid #ff9f1c}
+}
+.hit-bar{margin-top:8px;padding:6px 8px;border:1px solid var(--line);border-radius:8px;background:var(--bg);font-size:12px}
+.hit-nav{display:flex;align-items:center;gap:6px;color:var(--mute)}
+.hit-nav .hit-cnt{margin-right:auto}
+.hit-nav button{padding:1px 8px;font-size:12px;line-height:1.4}
+.hit-snip{margin-top:5px;color:var(--ink);line-height:1.5;word-break:break-word;cursor:pointer}
+.hit-snip .pno{color:var(--mute);margin-right:2px}
 .txt.clamp{max-height:4.8em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}
 #list .txt:not(.clamp){max-height:55vh;overflow-y:auto;scrollbar-width:none;-ms-overflow-style:none}
 #list .txt:not(.clamp)::-webkit-scrollbar{display:none}
@@ -77,6 +89,10 @@ select.cat-sel.has-cat{border-color:var(--acc);color:var(--acc)}
 .ed .bar button{padding:5px 7px;font-size:13px;white-space:nowrap}
 @media(max-width:400px){.ed .bar{gap:3px}.ed .bar button{padding:4px 5px;font-size:12px}}
 .ed .bar b{flex:1;font-size:16px}
+.ed .find-bar{display:flex;align-items:center;gap:4px;max-width:720px;width:100%;margin:0 auto 8px}
+.ed .find-bar input.f{flex:1;min-width:0;margin:0;padding:5px 9px;font-size:14px;background:var(--card)}
+.ed .find-bar .cnt{font-size:12px;color:var(--mute);white-space:nowrap;padding:0 2px}
+.ed .find-bar button{padding:4px 8px;font-size:13px;white-space:nowrap}
 .ed .ta-wrap{flex:1;width:100%;max-width:720px;margin:0 auto;min-height:0;position:relative;display:flex}
 .ed textarea{flex:1;width:100%;height:100%;min-height:0;resize:none;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:16px;line-height:1.6;scrollbar-width:none;-ms-overflow-style:none}
 .ed textarea::-webkit-scrollbar{display:none}
@@ -665,6 +681,52 @@ function makeStampTog(b,short,onChange){
   return{get:()=>on,reset:()=>{on=true;sync()}};
 }
 
+/* ---------- 搜索匹配、段落摘要、高亮工具 ---------- */
+function findHits(text,q){
+  const hits=[];
+  if(!text||!q)return hits;
+  const low=text.toLowerCase(),ql=q.toLowerCase();
+  let pos=0;
+  while(true){
+    const i=low.indexOf(ql,pos);
+    if(i<0)break;
+    hits.push({start:i,end:i+q.length});
+    pos=i+Math.max(1,q.length);
+  }
+  return hits;
+}
+function buildHitSnippet(text,hit){
+  const lineStart=text.lastIndexOf('\n',hit.start-1)+1;
+  let lineEnd=text.indexOf('\n',hit.end);
+  if(lineEnd<0)lineEnd=text.length;
+  let pno=1;
+  if(lineStart>0){
+    pno=text.slice(0,lineStart).split('\n').filter(l=>l.trim()).length+1;
+  }
+  const s=Math.max(lineStart,hit.start-20);
+  const e=Math.min(lineEnd,hit.end+38);
+  return{
+    pno,
+    pre:(s>lineStart?'…':'')+text.slice(s,hit.start),
+    mid:text.slice(hit.start,hit.end),
+    post:text.slice(hit.end,e)+(e<lineEnd?'…':'')
+  };
+}
+function appendMarked(el,str,ql,marks){
+  if(!ql){el.append(str);return}
+  const low=str.toLowerCase();
+  let pos=0,idx;
+  while((idx=low.indexOf(ql,pos))>=0){
+    if(idx>pos)el.append(str.slice(pos,idx));
+    const mk=document.createElement('mark');
+    mk.textContent=str.slice(idx,idx+ql.length);
+    el.append(mk);
+    if(marks)marks.push(mk);
+    pos=idx+ql.length;
+  }
+  if(pos<str.length)el.append(str.slice(pos));
+}
+
 /* ---------- 可拖动细滚动条 ---------- */
 function bindSb(el,sb,sbt,onInteract,canShow){
   const sync=()=>{
@@ -820,7 +882,7 @@ function measureCaretTop(ta,pos){
 }
 
 let editorOpen=null;
-function openEditor(n){
+function openEditor(n,searchKw='',searchHitIdx=0){
   const o=document.createElement('div');o.className='ed';
   const tw=document.createElement('div');tw.className='ta-wrap';
   const ta=document.createElement('textarea');ta.value=n.text||'';
@@ -837,9 +899,18 @@ function openEditor(n){
 
   // 初始位置：优先恢复上次编辑位置；无记录或上次在文末时跳到最底
   const saved=editPosMap[n.id];
-  const initPos=(!saved||saved.atEnd)?ta.value.length:Math.min(saved.pos||0,ta.value.length);
-  const initTop=(!saved||saved.atEnd)?null:(typeof saved.top==='number'?saved.top:null);
-  let hasEdited=false,userTapped=false,userInteracted=false,jumpBack=null,movedToTop=false;
+  const origInitPos=(!saved||saved.atEnd)?ta.value.length:Math.min(saved.pos||0,ta.value.length);
+  const origInitTop=(!saved||saved.atEnd)?null:(typeof saved.top==='number'?saved.top:null);
+
+  // 若从搜索结果点编辑进来，直接定位到当前命中词，并把原编辑位置放进“回上次”
+  let edHits=searchKw?findHits(ta.value,searchKw):[];
+  let curEdHit=edHits.length?Math.max(0,Math.min(searchHitIdx||0,edHits.length-1)):0;
+  let initPos=edHits.length?edHits[curEdHit].start:origInitPos;
+  let initEnd=edHits.length?edHits[curEdHit].end:initPos;
+  let initTop=edHits.length?null:origInitTop;
+  let jumpBack=edHits.length?{pos:origInitPos,top:origInitTop}:null;
+
+  let hasEdited=false,userTapped=false,userInteracted=false,movedToTop=false;
   const openedAt=Date.now();
   const markInteracted=()=>{userInteracted=true};
   const syncEdSb=bindSb(ta,sb,sbt,markInteracted);
@@ -854,10 +925,11 @@ function openEditor(n){
     }
     return Math.max(0,caretY-ta.clientHeight*0.4);
   };
-  const jumpTo=(pos,savedTop,focus)=>{
+  const jumpTo=(pos,savedTop,focus,selEnd)=>{
     pos=Math.max(0,Math.min(pos,ta.value.length));
+    const end=(typeof selEnd==='number')?Math.max(pos,Math.min(selEnd,ta.value.length)):pos;
     const top=targetScrollTop(pos,savedTop);
-    ta.setSelectionRange(pos,pos);
+    ta.setSelectionRange(pos,end);
     if(focus)ta.focus({preventScroll:true});
     ta.scrollTop=top;
     syncEdSb();
@@ -900,12 +972,83 @@ function openEditor(n){
     backBtn.classList.toggle('off',!jumpBack);
   };
 
+  /* ---------- 编辑器页内查找栏 ---------- */
+  const findBar=document.createElement('div');
+  findBar.className='find-bar'+(edHits.length?'':' hide');
+  const findInp=document.createElement('input');
+  findInp.className='f';
+  findInp.placeholder='页内查找…';
+  findInp.autocomplete='off';
+  findInp.value=searchKw||'';
+  const findCnt=document.createElement('span');findCnt.className='cnt';
+  const updateFindCnt=()=>{
+    findCnt.textContent=edHits.length?((curEdHit+1)+'/'+edHits.length):(findInp.value.trim()?'0/0':'');
+  };
+  const jumpToMatch=(idx,focusTa)=>{
+    if(!edHits.length)return;
+    curEdHit=((idx%edHits.length)+edHits.length)%edHits.length;
+    const h=edHits[curEdHit];
+    updateFindCnt();
+    userInteracted=true;
+    const top=Math.max(0,measureCaretTop(ta,h.start)-ta.clientHeight*0.4);
+    if(focusTa){
+      ta.focus({preventScroll:true});
+      ta.setSelectionRange(h.start,h.end);
+      syncJumpBtn();
+    }
+    ta.scrollTop=top;
+    syncEdSb();
+    requestAnimationFrame(()=>{ta.scrollTop=top;syncEdSb()});
+  };
+  const refreshFind=(autoScroll)=>{
+    const kw=findInp.value.trim();
+    edHits=findHits(ta.value,kw);
+    if(curEdHit>=edHits.length)curEdHit=0;
+    updateFindCnt();
+    if(autoScroll&&edHits.length)jumpToMatch(curEdHit,false);
+  };
+  findInp.addEventListener('input',()=>{curEdHit=0;refreshFind(true)});
+  findInp.addEventListener('keydown',e=>{
+    if(e.key==='Enter'){e.preventDefault();jumpToMatch(e.shiftKey?curEdHit-1:curEdHit,true)}
+    else if(e.key==='Escape'){findCloseBtn.click()}
+  });
+  const findPrevBtn=btn('‹',()=>{if(edHits.length)jumpToMatch(curEdHit-1,true)});
+  findPrevBtn.title='上一处';
+  const findNextBtn=btn('›',()=>{if(edHits.length)jumpToMatch(curEdHit+1,true)});
+  findNextBtn.title='下一处';
+  const findCloseBtn=btn('✕',()=>{
+    findBar.classList.add('hide');
+    findBtn.classList.remove('on');
+    ta.focus({preventScroll:true});
+  });
+  findBar.append(findInp,findCnt,findPrevBtn,findNextBtn,findCloseBtn);
+
+  const findBtn=btn('查找',()=>{
+    const hidden=findBar.classList.toggle('hide');
+    findBtn.classList.toggle('on',!hidden);
+    if(!hidden){
+      if(!findInp.value&&$('#q').value.trim())findInp.value=$('#q').value.trim();
+      refreshFind(true);
+      findInp.focus();
+      findInp.select();
+    }else{
+      ta.focus({preventScroll:true});
+    }
+  });
+  if(!findBar.classList.contains('hide')){
+    findBtn.classList.add('on');
+    updateFindCnt();
+  }
+
   ta.addEventListener('pointerdown',markInteracted);
   ta.addEventListener('touchstart',markInteracted,{passive:true});
   ta.addEventListener('wheel',markInteracted,{passive:true});
   ta.addEventListener('click',()=>{userInteracted=true;userTapped=true;syncJumpBtn()});
   ta.addEventListener('keydown',()=>{userInteracted=true;userTapped=true;setTimeout(syncJumpBtn,0)});
-  ta.addEventListener('input',()=>{userInteracted=true;hasEdited=true;syncJumpBtn();syncEdSb()});
+  ta.addEventListener('input',()=>{
+    userInteracted=true;hasEdited=true;syncJumpBtn();syncEdSb();
+    if(!findBar.classList.contains('hide'))refreshFind(false);
+  });
   ta.addEventListener('scroll',syncJumpBtn,{passive:true});
 
   const save=()=>{
@@ -971,18 +1114,18 @@ function openEditor(n){
   editorOpen={save,close};
   const unbindBack=bindBack(()=>{save();close(true)}); // 手机返回键 = 自动存本机并退出
   document.addEventListener('visibilitychange',onHide);
-  bar.append(cancel,togBtn,stripBtn,jumpBtn,backBtn,endBtn,sp,ok);o.append(bar,tw);document.body.append(o);
+  bar.append(cancel,togBtn,stripBtn,findBtn,jumpBtn,backBtn,endBtn,sp,ok);o.append(bar,findBar,tw);document.body.append(o);
   document.body.style.overflow='hidden';fit();
   if(vv){vv.addEventListener('resize',fit);vv.addEventListener('scroll',fit)}
   window.addEventListener('resize',fit);
 
   const ensure=focusIfMissing=>{
     if(userInteracted)return;
-    jumpTo(initPos,initTop,focusIfMissing&&document.activeElement!==ta);
+    jumpTo(initPos,initTop,focusIfMissing&&document.activeElement!==ta,initEnd);
     syncJumpBtn();
   };
   syncEdSb();
-  jumpTo(initPos,initTop,true);
+  jumpTo(initPos,initTop,true,initEnd);
   syncJumpBtn();
   setTimeout(()=>ensure(true),60);
   setTimeout(()=>ensure(false),250);
@@ -1065,7 +1208,8 @@ $('#clr').onclick=()=>{
   inpOpen=false;syncInpExp();
 };
 const PAGE_SIZE=30;
-let curList=[],shownCount=PAGE_SIZE,moreEl=null,moreObs=null,qTimer=null;
+let curList=[],shownCount=PAGE_SIZE,moreEl=null,moreObs=null,qTimer=null,curQuery='';
+const hitIdxMap=new Map(); // 搜索时记住每条笔记当前定位到第几处
 const qBox=$('#q'),qX=$('#qx');
 qBox.oninput=()=>{
   qX.classList.toggle('hide',!qBox.value);
@@ -1080,14 +1224,17 @@ qBox.addEventListener('keydown',e=>{
 
 /* ---------- 分类栏 + 渲染（分页每次 30 条） ---------- */
 const fmt=t=>{const d=new Date(t);return (d.getMonth()+1)+'月'+d.getDate()+'日 '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')};
-function linkify(el,text){
+function linkify(el,text,q,marks){
+  const ql=(q||'').toLowerCase();
   const re=/(https?:\/\/[^\s<>"]+)/g;let last=0,m;
   while((m=re.exec(text))){
-    el.append(text.slice(last,m.index));
-    const a=document.createElement('a');a.href=m[1];a.textContent=m[1];a.target='_blank';a.rel='noopener';el.append(a);
+    if(m.index>last)appendMarked(el,text.slice(last,m.index),ql,marks);
+    const a=document.createElement('a');a.href=m[1];a.target='_blank';a.rel='noopener';
+    appendMarked(a,m[1],ql,marks);
+    el.append(a);
     last=m.index+m[1].length;
   }
-  el.append(text.slice(last));
+  if(last<text.length)appendMarked(el,text.slice(last),ql,marks);
 }
 const openSet=new Set(); // 已展开的笔记 id（刷新同步后保持）
 function btn(label,fn){const b=document.createElement('button');b.textContent=label;b.onclick=fn;return b}
@@ -1148,11 +1295,83 @@ function mountCard(box,n,beforeEl){
     c.append(ta,row);box.insertBefore(c,beforeEl||null);setTimeout(()=>ta.focus(),0);return;
   }
   const tw=document.createElement('div');tw.className='txt-wrap';
-  const t=document.createElement('div');t.className='txt clamp';linkify(t,n.text||'');
+  const marks=[];
+  const t=document.createElement('div');t.className='txt clamp';linkify(t,n.text||'',curQuery,marks);
   const sb=document.createElement('div');sb.className='sb hide';
   const sbt=document.createElement('div');sbt.className='sb-t';
   sb.append(sbt);tw.append(t,sb);c.append(tw);
   const syncSb=bindSb(t,sb,sbt,null,()=>!t.classList.contains('clamp'));
+
+  const hits=curQuery?findHits(n.text||'',curQuery):[];
+  let curHit=hits.length?Math.min(hitIdxMap.get(n.id)||0,hits.length-1):0;
+  let hitBar=null,hitCnt=null,hitSnip=null,hitLocBtn=null,tgBtn=null;
+
+  const scrollCardToMark=idx=>{
+    if(!marks.length)return;
+    const mi=Math.min(idx,marks.length-1);
+    marks.forEach((mk,i)=>mk.classList.toggle('cur',i===mi));
+    if(t.classList.contains('clamp'))return;
+    const mk=marks[mi];
+    const doScroll=()=>{
+      const tr=t.getBoundingClientRect(),mr=mk.getBoundingClientRect();
+      if(!tr.height)return;
+      t.scrollTop+=(mr.top-tr.top)-(t.clientHeight-mr.height)/2;
+      syncSb();
+    };
+    doScroll();
+    requestAnimationFrame(doScroll);
+  };
+  const updateHitView=()=>{
+    if(!hits.length)return;
+    hitCnt.textContent='命中 '+hits.length+' 处 · 第 '+(curHit+1)+'/'+hits.length;
+    const sn=buildHitSnippet(n.text||'',hits[curHit]);
+    hitSnip.innerHTML='';
+    const pSpan=document.createElement('span');pSpan.className='pno';pSpan.textContent='第'+sn.pno+'段：';
+    const mk=document.createElement('mark');mk.textContent=sn.mid;
+    hitSnip.append(pSpan,sn.pre,mk,sn.post);
+    const mi=Math.min(curHit,Math.max(0,marks.length-1));
+    marks.forEach((m,i)=>m.classList.toggle('cur',i===mi));
+    const isOpen=!t.classList.contains('clamp');
+    hitSnip.classList.toggle('hide',isOpen);
+    if(hitLocBtn)hitLocBtn.classList.toggle('hide',isOpen);
+  };
+  const expandToHit=()=>{
+    if(t.classList.contains('clamp')){
+      t.classList.remove('clamp');
+      openSet.add(n.id);
+      if(tgBtn)tgBtn.textContent='收起';
+      syncSb();
+    }
+    updateHitView();
+    scrollCardToMark(curHit);
+  };
+
+  if(hits.length){
+    hitBar=document.createElement('div');hitBar.className='hit-bar';
+    const nav=document.createElement('div');nav.className='hit-nav';
+    hitCnt=document.createElement('span');hitCnt.className='hit-cnt';
+    const prevBtn=btn('‹',()=>{
+      curHit=(curHit-1+hits.length)%hits.length;
+      hitIdxMap.set(n.id,curHit);
+      updateHitView();
+      if(!t.classList.contains('clamp'))scrollCardToMark(curHit);
+    });
+    prevBtn.title='上一处';
+    const nextBtn=btn('›',()=>{
+      curHit=(curHit+1)%hits.length;
+      hitIdxMap.set(n.id,curHit);
+      updateHitView();
+      if(!t.classList.contains('clamp'))scrollCardToMark(curHit);
+    });
+    nextBtn.title='下一处';
+    hitLocBtn=btn('定位',expandToHit);
+    hitLocBtn.title='展开并跳到这一句';
+    hitSnip=document.createElement('div');hitSnip.className='hit-snip';
+    hitSnip.onclick=expandToHit;
+    nav.append(hitCnt,prevBtn,nextBtn,hitLocBtn);
+    hitBar.append(nav,hitSnip);
+    c.append(hitBar);
+  }
 
   if(n.files?.length){
     const g=document.createElement('div');g.className='imgs';
@@ -1189,22 +1408,36 @@ function mountCard(box,n,beforeEl){
       }
     }),
     btn(n.pinned?'取消置顶':'置顶',()=>{n.pinned=!n.pinned;touch(n)}),
-    btn('编辑',()=>openEditor(n)),
+    btn('编辑',()=>openEditor(n,curQuery,hits.length?curHit:0)),
     btn('删除',()=>{if(confirm('删除这条？')){n.deleted=true;touch(n);showToast('已移入回收站','撤销',()=>{n.deleted=false;touch(n)})}}));
   c.append(m);box.insertBefore(c,beforeEl||null);
   // 折叠：内容超出 3 行才出现展开/收起按钮
   if(t.scrollHeight>t.clientHeight+2){
     const open=openSet.has(n.id);
     if(open){t.classList.remove('clamp');syncSb()}
-    const tg=btn(open?'收起':'展开',()=>{
+    tgBtn=btn(open?'收起':'展开',()=>{
       const o=t.classList.toggle('clamp');
       if(o)t.scrollTop=0;
       o?openSet.delete(n.id):openSet.add(n.id);
-      tg.textContent=o?'展开':'收起';
+      tgBtn.textContent=o?'展开':'收起';
       syncSb();
+      if(hits.length){
+        updateHitView();
+        if(!o)scrollCardToMark(curHit);
+      }
     });
-    m.insertBefore(tg,sp.nextSibling);
-  }else t.classList.remove('clamp');
+    m.insertBefore(tgBtn,sp.nextSibling);
+    if(hits.length){
+      updateHitView();
+      if(open)requestAnimationFrame(()=>scrollCardToMark(curHit));
+    }
+  }else{
+    t.classList.remove('clamp');
+    if(hitBar){
+      if(hits.length<=1)hitBar.classList.add('hide');
+      else updateHitView();
+    }
+  }
 }
 
 function stopMoreObs(){if(moreObs){moreObs.disconnect();moreObs=null}}
@@ -1242,7 +1475,9 @@ function render(){
   const y=window.scrollY; // 重绘列表会让页面瞬间变短导致跳回顶部，先记住位置，画完再恢复
   stopMoreObs();moreEl=null;
   renderCats();
-  const q=$('#q').value.trim().toLowerCase();
+  const nextQ=$('#q').value.trim();
+  if(nextQ!==curQuery){curQuery=nextQ;hitIdxMap.clear()}
+  const q=curQuery.toLowerCase();
   curList=Object.values(notes).filter(n=>{
     if(!isNote(n)||n.deleted)return false;
     if(curCat==='__none__'&&n.cat)return false;
