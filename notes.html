@@ -893,6 +893,11 @@ function openEditor(n,searchKw='',searchHitIdx=0){
   const sb=document.createElement('div');sb.className='sb hide';
   const sbt=document.createElement('div');sbt.className='sb-t';
   sb.append(sbt);tw.append(ta,sb);
+  let rev=false;
+  try{rev=localStorage.getItem('gh.rev')==='1'}catch(e){}
+  const addTopLine=()=>{if(ta.value&&ta.value[0]!=='\n')ta.value='\n'+ta.value};
+  const val=()=>rev?ta.value.replace(/^\n+/,''):ta.value; // 保存时去掉顶部预留的空行
+  if(rev)addTopLine();
   const vv=window.visualViewport;
   const oldOverflow=document.body.style.overflow;
   const base=n.text||'';                  // 打开编辑时的原文，用它来判断哪些行是新加的
@@ -912,6 +917,7 @@ function openEditor(n,searchKw='',searchHitIdx=0){
   let initPos=edHits.length?edHits[curEdHit].start:origInitPos;
   let initEnd=edHits.length?edHits[curEdHit].end:initPos;
   let initTop=edHits.length?null:origInitTop;
+  if(rev&&!edHits.length){initPos=initEnd=0;initTop=0}
   let jumpBack=edHits.length?{pos:origInitPos,top:origInitTop}:null;
 
   let hasEdited=false,userTapped=false,userInteracted=false,movedToTop=false;
@@ -1055,15 +1061,38 @@ function openEditor(n,searchKw='',searchHitIdx=0){
   });
   ta.addEventListener('scroll',syncJumpBtn,{passive:true});
 
-  const save=()=>{
-    const cur=ta.selectionStart,curTop=ta.scrollTop;
-    const beforeCur=ta.value.slice(0,cur).split('\n');
-    const lineIdx=beforeCur.length-1,col=beforeCur[lineIdx].length;
-    const curLines=ta.value.split('\n');
-    const wasLineEnd=col===(curLines[lineIdx]||'').length;
-    const wasDocEnd=cur>=ta.value.length;
+  /* 倒序：在首行输入后按回车，这一行下移，首行重新空出 */
+  ta.addEventListener('input',e=>{
+    if(!rev||(e.inputType!=='insertLineBreak'&&e.inputType!=='insertParagraph'))return;
+    const pos=ta.selectionStart,head=ta.value.slice(0,pos-1);
+    if(ta.value[pos-1]!=='\n'||head.includes('\n'))return; // 只处理首行的回车，下面的行照常换行
+    const rest=ta.value.slice(pos);
+    let k=rest.indexOf('\n');if(k<0)k=rest.length;
+    const line=head+rest.slice(0,k),after=rest.slice(k);
+    ta.value=line.trim()?'\n'+line+after:after;
+    ta.setSelectionRange(0,0);ta.scrollTop=0;syncEdSb();
+    if(!findBar.classList.contains('hide'))refreshFind(false);
+  });
+  const revBtn=btn('倒序',()=>{
+    rev=!rev;userInteracted=true;
+    try{localStorage.setItem('gh.rev',rev?'1':'0')}catch(e){}
+    revBtn.classList.toggle('on',rev);
+    if(rev){addTopLine();jumpTo(0,0,true)}
+    else{ta.value=ta.value.replace(/^\n+/,'');jumpTo(0,0,true)}
+    if(!findBar.classList.contains('hide'))refreshFind(false);
+  });
+  revBtn.classList.toggle('on',rev);
 
-    const v=autoStamp?stampNew(base,ta.value,edSkip):ta.value;
+  const save=()=>{
+    const text=val(),curTop=ta.scrollTop;
+    const cur=Math.max(0,ta.selectionStart-(ta.value.length-text.length));
+    const beforeCur=text.slice(0,cur).split('\n');
+    const lineIdx=beforeCur.length-1,col=beforeCur[lineIdx].length;
+    const curLines=text.split('\n');
+    const wasLineEnd=col===(curLines[lineIdx]||'').length;
+    const wasDocEnd=cur>=text.length;
+
+    const v=autoStamp?stampNew(base,text,edSkip):text;
     let changed=v!==(n.text||'');
     if('hist' in n){delete n.hist;changed=true} // 自动清理以前版本残留的 hist 占用
     if(changed||hasDraft){hasDraft=false;n.text=v;touch(n)}
@@ -1077,7 +1106,7 @@ function openEditor(n,searchKw='',searchHitIdx=0){
     }
   };
   const draft=()=>{
-    if(ta.value!==(n.text||'')){hasDraft=true;n.text=ta.value;saveLocal(n)}
+    if(val()!==(n.text||'')){hasDraft=true;n.text=val();saveLocal(n)}
     if(hasEdited)saveEditPos(n.id,{pos:ta.selectionStart,top:ta.scrollTop,atEnd:ta.selectionStart>=ta.value.length});
   }; // 切到别的 App：只存本机草稿，不加时间
   // 关闭编辑页；back=true 表示由手机返回键触发（历史记录已经退了一格）
@@ -1105,7 +1134,7 @@ function openEditor(n,searchKw='',searchHitIdx=0){
   makeStampTog(togBtn,true,v=>{autoStamp=v});
   const stripBtn=btn('去时间',()=>{hasEdited=true;stripCursorStamps(ta);syncJumpBtn();syncEdSb()});
   const cancel=btn('取消',()=>{
-    if(ta.value!==base&&!confirm('放弃修改？'))return;
+    if(val()!==base.replace(rev?/^\n+/:/(?!)/,'')&&!confirm('放弃修改？'))return;
     if(hasDraft||(n.text||'')!==base){   // 若之前已存过本地草稿，恢复原文和原状态
       hasDraft=false;n.text=base;
       if(baseUpdated!==undefined)n.updated=baseUpdated;
@@ -1118,7 +1147,7 @@ function openEditor(n,searchKw='',searchHitIdx=0){
   editorOpen={save,close};
   const unbindBack=bindBack(()=>{save();close(true)}); // 手机返回键 = 自动存本机并退出
   document.addEventListener('visibilitychange',onHide);
-  bar.append(cancel,togBtn,stripBtn,findBtn,jumpBtn,backBtn,endBtn,sp,ok);o.append(bar,findBar,tw);document.body.append(o);
+  bar.append(cancel,togBtn,stripBtn,revBtn,findBtn,jumpBtn,backBtn,endBtn,sp,ok);o.append(bar,findBar,tw);document.body.append(o);
   document.body.style.overflow='hidden';fit();
   if(vv){vv.addEventListener('resize',fit);vv.addEventListener('scroll',fit)}
   window.addEventListener('resize',fit);
@@ -1288,6 +1317,48 @@ function renderCats(){
   fillCatSel(inpCat,lastInpCat,true);
 }
 
+/* ---------- 卡片上直接去时间：选中了文字只去选中行，没选就去整条 ---------- */
+function stripBtnFor(n,t){
+  let range=null;
+  const grab=()=>{
+    const s=window.getSelection();
+    if(!s||s.isCollapsed||!s.rangeCount)return null;
+    const r=s.getRangeAt(0);
+    if(!r.intersectsNode(t))return null;
+    const off=(node,o,fallback)=>{
+      if(!t.contains(node))return fallback;
+      const p=document.createRange();p.selectNodeContents(t);p.setEnd(node,o);
+      return p.toString().length;
+    };
+    return[off(r.startContainer,r.startOffset,0),off(r.endContainer,r.endOffset,t.textContent.length)];
+  };
+  const b=btn('去时间',()=>{
+    const sel=range||grab();range=null;
+    const old=n.text||'';
+    let a=0,z=old.length;
+    if(sel){
+      a=old.lastIndexOf('\n',sel[0]-1)+1;
+      const last=Math.max(sel[0],sel[1]-1);
+      z=old.indexOf('\n',last);if(z<0)z=old.length;
+    }
+    const part=old.slice(a,z).split('\n').map(l=>l.replace(/\s*〔[^〕]*〕\s*$/,'')).join('\n');
+    const next=old.slice(0,a)+part+old.slice(z);
+    if(next===old){showToast(sel?'选中的行没有时间':'这条没有时间',null,null,2000);return}
+    const apply=text=>{
+      const top=t.scrollTop;
+      n.text=text;n.updated=(n.updated||n.created||0)+1; // 只加 1 毫秒：能同步，又不改变排列顺序
+      notes[n.id]=n;setDirty(true);persist();render();
+      const el=[...document.querySelectorAll('#list .note')].find(c=>c.dataset.id===n.id);
+      if(el)el.querySelector('.txt').scrollTop=top;
+    };
+    apply(next);
+    window.getSelection()?.removeAllRanges();
+    showToast(sel?'已去掉选中行的时间':'已去掉整条的时间','撤销',()=>apply(old));
+  });
+  b.addEventListener('pointerdown',e=>{range=grab();e.preventDefault()}); // 点按钮前先记住选中的内容
+  return b;
+}
+
 function mountCard(box,n,beforeEl){
   const c=document.createElement('div');c.className='note'+(n.pinned?' pin':'');
   c.dataset.id=n.id;
@@ -1413,6 +1484,7 @@ function mountCard(box,n,beforeEl){
     }),
     btn(n.pinned?'取消置顶':'置顶',()=>{n.pinned=!n.pinned;touch(n)}),
     btn('编辑',()=>openEditor(n,curQuery,hits.length?curHit:0)),
+    stripBtnFor(n,t),
     btn('删除',()=>{if(confirm('删除这条？')){n.deleted=true;touch(n);showToast('已移入回收站','撤销',()=>{n.deleted=false;touch(n)})}}));
   c.append(m);box.insertBefore(c,beforeEl||null);
   // 折叠：内容超出 3 行才出现展开/收起按钮
