@@ -508,6 +508,26 @@ function saveLocal(n){n.updated=Date.now();notes[n.id]=n;setDirty(true);persist(
 const touch=saveLocal;
 $('#refresh').onclick=syncNow;
 
+/* ---------- 自动接收：另一台设备同步上去后，这台自动拉下来（只下载，不上传） ---------- */
+let pulling=false;
+async function autoPull(){
+  const idle=()=>!editorOpen&&!busy&&(window.getSelection()?.isCollapsed??true);
+  if(!cfg||pulling||document.hidden||!idle())return;
+  pulling=true;
+  try{
+    const{notes:remote}=await pull();
+    const changed=Object.values(remote).some(n=>!notes[n.id]||n.updated>notes[n.id].updated);
+    if(changed&&idle()){
+      notes=merge(remote,notes);persist();render();
+      showToast('已收到另一台设备的更新',null,null,2000);
+    }
+  }catch(e){} // 网络不好就下次再试
+  pulling=false;
+}
+setInterval(autoPull,30000);
+document.addEventListener('visibilitychange',autoPull);
+window.addEventListener('focus',autoPull);
+
 /* ---------- 图片：压缩后存进仓库 img/ ---------- */
 const blobs=new Map(); // path -> objectURL
 function compress(file){
@@ -1605,6 +1625,7 @@ if(!cfg)showSetup(true);
   await initLocal();
   if(!$('#setup').classList.contains('hide'))showSetup(true);
   render();
+  autoPull();
 })();
 </script>
 <!-- 长笔记：收起按钮吸底 -->
