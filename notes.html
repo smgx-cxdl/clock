@@ -447,14 +447,15 @@ function gh(path,opt={}){
   const url=`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${path}`;
   return fetch(url,{
     method:opt.method||'GET',cache:'no-store',
-    headers:{'Authorization':'Bearer '+cfg.token,'Accept':opt.accept||'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'},
+    headers:{'Authorization':'Bearer '+cfg.token,'Accept':opt.accept||'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...opt.headers},
     body:opt.body?JSON.stringify(opt.body):undefined
   });
 }
 const ref=()=>'ref='+encodeURIComponent(cfg.branch||'main')+'&t='+Date.now();
 
-async function pull(){
-  const r=await gh('notes.json?'+ref());
+async function pull(etag){
+  const r=await gh('notes.json?'+ref(),etag?{headers:{'If-None-Match':etag}}:{});
+  if(r.status===304)return null; // 没有变化，不用下载
   if(r.status===404)return{notes:{},sha:null};
   if(r.status===401||r.status===403)throw new Error('Token 无效或没有权限');
   if(!r.ok)throw new Error('读取失败 '+r.status);
@@ -465,7 +466,7 @@ async function pull(){
     const r2=await gh('notes.json?'+ref(),{accept:'application/vnd.github.raw+json'});
     text=await r2.text();
   }
-  return{notes:JSON.parse(text||'{}'),sha:j.sha};
+  return{notes:JSON.parse(text||'{}'),sha:j.sha,etag:r.headers.get('ETag')};
 }
 async function put(data,sha){
   const body={message:'notes '+new Date().toISOString(),content:strB64(JSON.stringify(data)),branch:cfg.branch||'main'};
@@ -509,18 +510,23 @@ const touch=saveLocal;
 $('#refresh').onclick=syncNow;
 
 /* ---------- 自动接收：另一台设备同步上去后，这台自动拉下来（只下载，不上传） ---------- */
-let pulling=false;
+let pulling=false,seenTag=null,seenFor='';
 async function autoPull(){
   const idle=()=>!editorOpen&&!busy&&(window.getSelection()?.isCollapsed??true);
   if(!cfg||pulling||document.hidden||!idle())return;
   pulling=true;
   try{
-    const{notes:remote}=await pull();
+    const key=JSON.stringify(cfg);
+    const got=await pull(seenFor===key?seenTag:null);
+    if(!got){pulling=false;return}
+    const remote=got.notes;
     const changed=Object.values(remote).some(n=>!notes[n.id]||n.updated>notes[n.id].updated);
-    if(changed&&idle()){
+    const ready=idle();
+    if(changed&&ready){
       notes=merge(remote,notes);persist();render();
       showToast('已收到另一台设备的更新',null,null,2000);
     }
+    if(!changed||ready){seenTag=got.etag;seenFor=key} // 没来得及接收的，下次重新下载
   }catch(e){} // 网络不好就下次再试
   pulling=false;
 }
