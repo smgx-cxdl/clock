@@ -69,7 +69,9 @@ select.cat-sel.has-cat{border-color:var(--acc);color:var(--acc)}
 .hit-nav button:last-child{font-size:12px}
 .hit-snip{margin-top:5px;color:var(--ink);line-height:1.5;word-break:break-word;cursor:pointer}
 .hit-snip .pno{color:var(--mute);margin-right:2px}
-.txt.clamp{max-height:4.8em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 65%,transparent);mask-image:linear-gradient(#000 65%,transparent)}
+.txt.clamp{max-height:2.4em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 55%,transparent);mask-image:linear-gradient(#000 55%,transparent)}
+.note-title{display:block;width:100%;border:0;border-bottom:1px dashed var(--line);outline:0;background:transparent;color:var(--ink);font:inherit;font-weight:700;padding:0 0 4px;margin:0 0 6px;border-radius:0}
+.note-title::placeholder{color:var(--mute);font-weight:400;font-size:13px;opacity:.7}
 #list .txt:not(.clamp){max-height:55vh;overflow-y:auto;scrollbar-width:none;-ms-overflow-style:none}
 #list .txt:not(.clamp)::-webkit-scrollbar{display:none}
 #list .txt.has-sb{padding-right:16px}
@@ -512,7 +514,7 @@ $('#refresh').onclick=syncNow;
 /* ---------- 自动接收：另一台设备同步上去后，这台自动拉下来（只下载，不上传） ---------- */
 let pulling=false,seenTag=null,seenFor='';
 async function autoPull(){
-  const idle=()=>!editorOpen&&!busy&&(window.getSelection()?.isCollapsed??true);
+  const idle=()=>!editorOpen&&!busy&&!document.activeElement?.classList.contains('note-title')&&(window.getSelection()?.isCollapsed??true);
   if(!cfg||pulling||document.hidden||!idle())return;
   pulling=true;
   try{
@@ -1395,6 +1397,16 @@ function mountCard(box,n,beforeEl){
       Object.assign(btn('保存',()=>{editing=null;n.text=ta.value;touch(n)}),{className:'pri'}));
     c.append(ta,row);box.insertBefore(c,beforeEl||null);setTimeout(()=>ta.focus(),0);return;
   }
+  /* 固定在卡片顶部的小标题：点一下直接输入，离开或按回车即保存 */
+  const ti=document.createElement('input');ti.className='note-title';ti.value=n.title||'';
+  ti.placeholder='＋ 小标题';ti.enterKeyHint='done';ti.autocomplete='off';
+  ti.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing)ti.blur()});
+  ti.addEventListener('input',()=>{
+    const cur=notes[n.id];if(!cur)return;
+    cur.title=ti.value;cur.updated=(cur.updated||cur.created||0)+1; // 不改变排列顺序
+    setDirty(true);persist(); // 不重画页面，免得打断输入或点按钮
+  });
+  c.append(ti);
   const tw=document.createElement('div');tw.className='txt-wrap';
   const marks=[];
   const t=document.createElement('div');t.className='txt clamp';linkify(t,n.text||'',curQuery,marks);
@@ -1513,7 +1525,7 @@ function mountCard(box,n,beforeEl){
     stripBtnFor(n,t),
     btn('删除',()=>{if(confirm('删除这条？')){n.deleted=true;touch(n);showToast('已移入回收站','撤销',()=>{n.deleted=false;touch(n)})}}));
   c.append(m);box.insertBefore(c,beforeEl||null);
-  // 折叠：内容超出 3 行才出现展开/收起按钮
+  // 折叠：内容超出一行半才出现展开/收起按钮
   if(t.scrollHeight>t.clientHeight+2){
     const open=openSet.has(n.id);
     if(open){t.classList.remove('clamp');syncSb()}
@@ -1584,7 +1596,7 @@ function render(){
     if(!isNote(n)||n.deleted)return false;
     if(curCat==='__none__'&&n.cat)return false;
     if(curCat!=='__all__'&&curCat!=='__none__'&&n.cat!==curCat)return false;
-    return !q||(n.text||'').toLowerCase().includes(q);
+    return !q||((n.title||'')+'\n'+(n.text||'')).toLowerCase().includes(q);
   }).sort((a,b)=>((b.pinned?1:0)-(a.pinned?1:0))||((b.updated||b.created||0)-(a.updated||a.created||0)));
   const box=$('#list');box.innerHTML='';
   if(!curList.length){
