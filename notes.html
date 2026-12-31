@@ -1089,7 +1089,7 @@ function openEditor(n,searchKw='',searchHitIdx=0){
     const rest=ta.value.slice(pos);
     let k=rest.indexOf('\n');if(k<0)k=rest.length;
     const line=head+rest.slice(0,k),after=rest.slice(k);
-    ta.value=line.trim()?'\n'+line+after:after;
+    if(line.trim())ta.value='\n'+line+after; // 空行按回车：保留多出的空行，用来分段
     ta.setSelectionRange(0,0);ta.scrollTop=0;syncEdSb();
     if(!findBar.classList.contains('hide'))refreshFind(false);
   });
