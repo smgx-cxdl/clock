@@ -69,9 +69,13 @@ select.cat-sel.has-cat{border-color:var(--acc);color:var(--acc)}
 .hit-nav button:last-child{font-size:12px}
 .hit-snip{margin-top:5px;color:var(--ink);line-height:1.5;word-break:break-word;cursor:pointer}
 .hit-snip .pno{color:var(--mute);margin-right:2px}
-.txt.clamp{max-height:2.4em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 55%,transparent);mask-image:linear-gradient(#000 55%,transparent)}
-.note-title{display:block;width:100%;border:0;border-bottom:1px dashed var(--line);outline:0;background:transparent;color:var(--ink);font:inherit;font-weight:700;padding:0 0 4px;margin:0 0 6px;border-radius:0}
-.note-title::placeholder{color:var(--mute);font-weight:400;font-size:13px;opacity:.7}
+.txt.clamp{max-height:1.6em;overflow:hidden}
+.note-title{display:block;width:100%;border:0;border-bottom:1px dashed var(--line);outline:0;background:transparent;color:var(--ink);font:inherit;font-size:14px;font-weight:700;line-height:18px;height:20px;padding:0;margin:-6px 0 4px;border-radius:0}
+.title-row{display:flex;align-items:flex-start;gap:8px}
+.title-row .note-title{flex:1;min-width:0}
+.title-row .title-ok{flex:none;display:none;font-size:12px;line-height:1;padding:5px 12px;margin:-8px 0 4px}
+.title-row:focus-within .title-ok{display:block}
+.note-title::placeholder{color:var(--mute);font-weight:400;font-size:12px;opacity:.7}
 #list .txt:not(.clamp){max-height:55vh;overflow-y:auto;scrollbar-width:none;-ms-overflow-style:none}
 #list .txt:not(.clamp)::-webkit-scrollbar{display:none}
 #list .txt.has-sb{padding-right:16px}
@@ -1406,7 +1410,11 @@ function mountCard(box,n,beforeEl){
     cur.title=ti.value;cur.updated=(cur.updated||cur.created||0)+1; // 不改变排列顺序
     setDirty(true);persist(); // 不重画页面，免得打断输入或点按钮
   });
-  c.append(ti);
+  const ok=btn('完成',()=>{ti.blur();showToast('小标题已保存',null,null,1500)});
+  ok.className='title-ok';
+  ok.addEventListener('pointerdown',e=>e.preventDefault()); // 避免输入框先失焦、按钮提前消失
+  const tr=document.createElement('div');tr.className='title-row';
+  tr.append(ti,ok);c.append(tr);
   const tw=document.createElement('div');tw.className='txt-wrap';
   const marks=[];
   const t=document.createElement('div');t.className='txt clamp';linkify(t,n.text||'',curQuery,marks);
@@ -1525,7 +1533,7 @@ function mountCard(box,n,beforeEl){
     stripBtnFor(n,t),
     btn('删除',()=>{if(confirm('删除这条？')){n.deleted=true;touch(n);showToast('已移入回收站','撤销',()=>{n.deleted=false;touch(n)})}}));
   c.append(m);box.insertBefore(c,beforeEl||null);
-  // 折叠：内容超出一行半才出现展开/收起按钮
+  // 折叠：内容超出一行才出现展开/收起按钮
   if(t.scrollHeight>t.clientHeight+2){
     const open=openSet.has(n.id);
     if(open){t.classList.remove('clamp');syncSb()}
