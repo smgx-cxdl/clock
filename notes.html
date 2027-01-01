@@ -75,6 +75,7 @@ select.cat-sel.has-cat{border-color:var(--acc);color:var(--acc)}
 .title-row .note-title{flex:1;min-width:0}
 .title-row .title-ok{flex:none;display:none;font-size:12px;line-height:1;padding:5px 12px;margin:-8px 0 4px}
 .title-row:focus-within .title-ok{display:block}
+.note-title.inp-title{margin:-4px 0 6px}
 .note-title::placeholder{color:var(--mute);font-weight:400;font-size:12px;opacity:.7}
 #list .txt:not(.clamp){max-height:55vh;overflow-y:auto;scrollbar-width:none;-ms-overflow-style:none}
 #list .txt:not(.clamp)::-webkit-scrollbar{display:none}
@@ -149,6 +150,7 @@ select.cat-sel.has-cat{border-color:var(--acc);color:var(--acc)}
 
   <div id="main">
     <div class="box">
+      <input id="inp_title" class="note-title inp-title" placeholder="＋ 小标题" autocomplete="off" enterkeyhint="next">
       <textarea id="inp" placeholder="记点什么…"></textarea>
       <div class="thumbs" id="thumbs"></div>
       <div class="row">
@@ -1308,19 +1310,21 @@ function add(){
   const raw=inp.value.trim();
   const text=inpStamp.get()?stampNew('',raw,inpSkip):raw;
   inpSkip.clear();inpStamp.reset();
-  if(!text&&!pending.length)return;
+  const title=$('#inp_title').value.trim();
+  if(!text&&!title&&!pending.length)return;
   const cat=inpCat.value==='__new__'?'':inpCat.value;
-  touch({id:uid(),text,files:pending,cat,pinned:false,deleted:false,created:Date.now()});
+  touch({id:uid(),title,text,files:pending,cat,pinned:false,deleted:false,created:Date.now()});
   if(curCat!=='__all__' && ((curCat==='__none__'&&cat) || (curCat!=='__none__'&&cat!==curCat))){
     showToast('已保存到「'+(cat||'未分类')+'」',null,null,2500);
   }
-  inp.value='';pending=[];renderThumbs();
+  inp.value='';$('#inp_title').value='';pending=[];renderThumbs();
   lastInpCat=defaultDraftCat();inpCat.value=lastInpCat;inpCat.classList.toggle('has-cat',!!inpCat.value);
   inpOpen=false;syncInpExp();
 }
 $('#add').onclick=add;
+$('#inp_title').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();inp.focus()}}); // 回车跳到正文
 $('#clr').onclick=()=>{
-  inp.value='';pending=[];renderThumbs();
+  inp.value='';$('#inp_title').value='';pending=[];renderThumbs();
   inpSkip.clear();inpStamp.reset();
   lastInpCat=defaultDraftCat();inpCat.value=lastInpCat;inpCat.classList.toggle('has-cat',!!inpCat.value);
   inpOpen=false;syncInpExp();
