@@ -1678,5 +1678,41 @@ if(!cfg)showSetup(true);
   mark();
 })();
 </script>
+  <!-- 主输入框：小标题 -->
+<script>
+(()=>{
+  const row=document.createElement('div');row.className='title-row';
+  const ti=document.createElement('input');ti.className='note-title';
+  ti.placeholder='＋ 小标题';ti.autocomplete='off';ti.enterKeyHint='next';
+  const ok=btn('完成',()=>ti.blur());ok.className='title-ok';
+  ok.addEventListener('pointerdown',e=>e.preventDefault());
+  row.append(ti,ok);
+  inp.before(row);
+
+  ti.addEventListener('keydown',e=>{
+    if(e.key!=='Enter'||e.isComposing)return;
+    e.preventDefault();
+    if(e.ctrlKey||e.metaKey)add();else inp.focus(); // 回车跳到正文
+  });
+
+  const oldAdd=add;
+  add=function(){
+    const title=ti.value.trim();
+    const before=new Set(Object.keys(notes));
+    if(title&&!inp.value.trim()&&!pending.length){ // 只写了标题也能保存
+      const cat=inpCat.value==='__new__'?'':inpCat.value;
+      touch({id:uid(),title,text:'',files:[],cat,pinned:false,deleted:false,created:Date.now()});
+    }else{
+      oldAdd();
+      const id=Object.keys(notes).find(k=>!before.has(k));
+      if(!id)return;
+      if(title){notes[id].title=title;persist();render()}
+    }
+    ti.value='';
+  };
+  $('#add').onclick=add;
+  $('#clr').addEventListener('click',()=>ti.value='');
+})();
+</script>
 </body>
 </html>
