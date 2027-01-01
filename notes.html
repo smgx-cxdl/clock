@@ -450,7 +450,7 @@ const b64Str=b=>{const bin=atob(b.replace(/\s/g,''));const u=new Uint8Array(bin.
 
 /* ---------- GitHub API ---------- */
 function gh(path,opt={}){
-  const url=`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents/${path}`;
+  const url=`https://api.github.com/repos/${cfg.owner}/${cfg.repo}/contents${path?'/'+path:''}`;
   return fetch(url,{
     method:opt.method||'GET',cache:'no-store',
     headers:{'Authorization':'Bearer '+cfg.token,'Accept':opt.accept||'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...opt.headers},
@@ -459,27 +459,73 @@ function gh(path,opt={}){
 }
 const ref=()=>'ref='+encodeURIComponent(cfg.branch||'main')+'&t='+Date.now();
 
-async function pull(etag){
-  const r=await gh('notes.json?'+ref(),etag?{headers:{'If-None-Match':etag}}:{});
-  if(r.status===304)return null; // 没有变化，不用下载
-  if(r.status===404)return{notes:{},sha:null};
+/* ---------- 按月分文件存储：data/2026-12.json … 只上传有改动的月份 ----------
+   旧版的 notes.json 只读不写：作为备份保留，旧版设备传上去的内容也能收到 */
+const OLD_FILE='notes.json';
+// 月份从笔记编号里的创建时间推算（固定按东八区，各设备结果一致；彻底删除后编号不变，所在文件也不变）
+function fileOf(id){
+  const t=id===CAT_META_ID?NaN:parseInt(String(id).slice(0,8),36);
+  if(!(t>1.5e12&&t<4e12))return'data/other.json';
+  return'data/'+new Date(t+8*3600e3).toISOString().slice(0,7)+'.json';
+}
+const seenFiles=new Map(); // 仓库+路径 -> {sha, ids:{编号:更新时间}}，只放内存
+const seenKey=p=>JSON.stringify(cfg)+p;
+async function list(dir,etag){
+  const r=await gh(dir+'?'+ref(),etag?{headers:{'If-None-Match':etag}}:{});
+  if(r.status===304)return null; // 没有变化
+  if(r.status===404)return{items:[],etag:null};
   if(r.status===401||r.status===403)throw new Error('Token 无效或没有权限');
+  if(!r.ok)throw new Error('读取失败 '+r.status);
+  return{items:await r.json(),etag:r.headers.get('ETag')};
+}
+async function readFile(path){
+  const r=await gh(path+'?'+ref());
   if(!r.ok)throw new Error('读取失败 '+r.status);
   const j=await r.json();
   let text='{}';
   if(j.content)text=b64Str(j.content);
   else if(j.size>0){
-    const r2=await gh('notes.json?'+ref(),{accept:'application/vnd.github.raw+json'});
+    const r2=await gh(path+'?'+ref(),{accept:'application/vnd.github.raw+json'});
+    if(!r2.ok)throw new Error('读取失败 '+r2.status);
     text=await r2.text();
   }
-  return{notes:JSON.parse(text||'{}'),sha:j.sha,etag:r.headers.get('ETag')};
+  const data=JSON.parse(text||'{}');
+  stripAllHist(data,false);
+  return{data,sha:j.sha};
 }
-async function put(data,sha){
-  const body={message:'notes '+new Date().toISOString(),content:strB64(JSON.stringify(data)),branch:cfg.branch||'main'};
+const idsOf=data=>Object.fromEntries(Object.values(data).map(n=>[n.id,n.updated]));
+const have=ids=>Object.entries(ids).every(([id,u])=>notes[id]&&!(u>notes[id].updated));
+// 下载有变化的文件。etag 给自动接收用：仓库没变化时返回 null
+async function pull(etag){
+  const root=await list('',etag);
+  if(!root)return null;
+  const files=root.items.filter(f=>f.type==='file'&&f.name===OLD_FILE);
+  if(root.items.some(f=>f.type==='dir'&&f.name==='data'))
+    files.push(...(await list('data')).items.filter(f=>f.type==='file'&&f.name.endsWith('.json')));
+  let remote={};
+  const shas={},stored={}; // stored：分月文件里已有的版本
+  for(const f of files){
+    let s=seenFiles.get(seenKey(f.path));
+    if(!s||s.sha!==f.sha||!have(s.ids)){
+      const{data,sha}=await readFile(f.path);
+      remote=merge(remote,data);
+      s={sha,ids:idsOf(data),fresh:true};
+    }
+    shas[f.path]=s.sha;
+    if(f.path!==OLD_FILE)Object.assign(stored,s.ids);
+    files[files.indexOf(f)]={path:f.path,seen:s};
+  }
+  // 合并进本机之后才记下“看过了”，中途放弃的话下次会重新下载
+  const done=()=>files.forEach(f=>seenFiles.set(seenKey(f.path),{sha:f.seen.sha,ids:f.seen.ids}));
+  return{notes:remote,shas,stored,done,etag:root.etag};
+}
+async function put(path,data,sha){
+  const body={message:path+' '+new Date().toISOString(),content:strB64(JSON.stringify(data)),branch:cfg.branch||'main'};
   if(sha)body.sha=sha;
-  const r=await gh('notes.json',{method:'PUT',body});
+  const r=await gh(path,{method:'PUT',body});
   if(r.status===409||r.status===422)return'conflict';
   if(!r.ok)throw new Error('保存失败 '+r.status);
+  seenFiles.set(seenKey(path),{sha:(await r.json()).content.sha,ids:idsOf(data)});
   return'ok';
 }
 function merge(remote,local){
@@ -496,15 +542,21 @@ async function syncNow(){
   busy=true;status('同步中…');$('#stat').title='';
   const syncEpoch=dirtySeq;
   try{
+    let done=false;
     for(let i=0;i<3;i++){
-      const{notes:remote,sha}=await pull();
-      const merged=merge(remote,notes);
-      const cleaned=stripAllHist(merged,false);
-      const needPush=cleaned>0||Object.values(merged).some(n=>!remote[n.id]||remote[n.id].updated<n.updated);
-      notes=merged;persist();render();
-      if(!needPush)break;
-      if(await put(merged,sha)==='ok')break;
+      const got=await pull();
+      notes=merge(got.notes,notes);stripAllHist(notes,false);got.done();persist();render();
+      // 找出分月文件里缺少或过时的笔记，只上传它们所在的月份
+      const changed=new Set(Object.values(notes).filter(n=>!(got.stored[n.id]>=n.updated)).map(n=>fileOf(n.id)));
+      let conflict=false;
+      for(const path of [...changed].sort()){
+        const group=Object.fromEntries(Object.entries(notes).filter(([id])=>fileOf(id)===path));
+        status('上传 '+path.slice(5,-5)+'…');
+        if(await put(path,group,got.shas[path])==='conflict'){conflict=true;break}
+      }
+      if(!conflict){done=true;break}
     }
+    if(!done)throw new Error('另一台设备正在同步，请稍后再点');
     if(dirtySeq===syncEpoch)setDirty(false);
     const d=new Date(),p2=x=>String(x).padStart(2,'0');
     status('已同步 '+p2(d.getHours())+':'+p2(d.getMinutes()));
@@ -532,6 +584,7 @@ async function autoPull(){
       notes=merge(remote,notes);persist();render();
       showToast('已收到另一台设备的更新',null,null,2000);
     }
+    if(!changed||ready)got.done();
     if(!changed||ready){seenTag=got.etag;seenFor=key} // 没来得及接收的，下次重新下载
   }catch(e){} // 网络不好就下次再试
   pulling=false;
@@ -1676,42 +1729,6 @@ if(!cfg)showSetup(true);
     setTimeout(()=>{if(c.getBoundingClientRect().top<0)c.scrollIntoView({block:'start'})},0);
   },true);
   mark();
-})();
-</script>
-  <!-- 主输入框：小标题 -->
-<script>
-(()=>{
-  const row=document.createElement('div');row.className='title-row';
-  const ti=document.createElement('input');ti.className='note-title';
-  ti.placeholder='＋ 小标题';ti.autocomplete='off';ti.enterKeyHint='next';
-  const ok=btn('完成',()=>ti.blur());ok.className='title-ok';
-  ok.addEventListener('pointerdown',e=>e.preventDefault());
-  row.append(ti,ok);
-  inp.before(row);
-
-  ti.addEventListener('keydown',e=>{
-    if(e.key!=='Enter'||e.isComposing)return;
-    e.preventDefault();
-    if(e.ctrlKey||e.metaKey)add();else inp.focus(); // 回车跳到正文
-  });
-
-  const oldAdd=add;
-  add=function(){
-    const title=ti.value.trim();
-    const before=new Set(Object.keys(notes));
-    if(title&&!inp.value.trim()&&!pending.length){ // 只写了标题也能保存
-      const cat=inpCat.value==='__new__'?'':inpCat.value;
-      touch({id:uid(),title,text:'',files:[],cat,pinned:false,deleted:false,created:Date.now()});
-    }else{
-      oldAdd();
-      const id=Object.keys(notes).find(k=>!before.has(k));
-      if(!id)return;
-      if(title){notes[id].title=title;persist();render()}
-    }
-    ti.value='';
-  };
-  $('#add').onclick=add;
-  $('#clr').addEventListener('click',()=>ti.value='');
 })();
 </script>
 </body>
